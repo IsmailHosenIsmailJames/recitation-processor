@@ -1,0 +1,663 @@
+import os
+import math
+import logging
+import numpy as np
+import soundfile as sf
+import torch
+from typing import List, Dict, Any, Tuple, Optional, Callable
+from rapidfuzz import fuzz
+
+from backend.device import DEVICE, TORCH_DTYPE
+from backend.quran_data import normalize_arabic, get_surah_data
+from backend.audio_utils import get_audio_duration_sec
+
+logger = logging.getLogger(__name__)
+
+# Global singletons for loaded models to avoid re-allocating memory
+_VAD_MODEL = None
+_VAD_UTILS = None
+_WHISPER_STABLE_MODEL = None
+
+def get_vad_model():
+    """Lazy-loads Silero VAD model."""
+    global _VAD_MODEL, _VAD_UTILS
+    if _VAD_MODEL is None:
+        logger.info("Loading Silero VAD model...")
+        try:
+            # Try official silero_vad package first
+            from silero_vad import load_silero_vad, get_speech_timestamps
+            _VAD_MODEL = load_silero_vad()
+            _VAD_UTILS = {"get_speech_timestamps": get_speech_timestamps}
+            logger.info("Silero VAD loaded via silero_vad package.")
+        except Exception as e:
+            logger.warning(f"Could not load via silero_vad package ({e}). Trying torch.hub...")
+            model, utils = torch.hub.load(
+                repo_or_dir="snakers4/silero-vad",
+                model="silero_vad",
+                force_reload=False,
+                onnx=False
+            )
+            _VAD_MODEL = model
+            (get_speech_timestamps, _, _, _, _) = utils
+            _VAD_UTILS = {"get_speech_timestamps": get_speech_timestamps}
+            logger.info("Silero VAD loaded via torch.hub.")
+    return _VAD_MODEL, _VAD_UTILS
+
+def get_alignment_model():
+    """
+    Lazy-loads tarteel-ai/whisper-base-ar-quran wrapped with stable-ts.
+    Uses hardware auto-detection (CUDA / Apple Silicon MPS / CPU).
+    """
+    global _WHISPER_STABLE_MODEL
+    if _WHISPER_STABLE_MODEL is None:
+        import stable_whisper
+        model_name = "tarteel-ai/whisper-base-ar-quran"
+        logger.info(f"Loading {model_name} with stable-ts on device='{DEVICE}'...")
+        try:
+            _WHISPER_STABLE_MODEL = stable_whisper.load_hf_whisper(model_name, device=DEVICE)
+            logger.info(f"Successfully loaded {model_name} on {DEVICE}.")
+        except Exception as e:
+            logger.warning(f"Failed loading HF model directly on {DEVICE}: {e}. Retrying on CPU or standard whisper...")
+            try:
+                _WHISPER_STABLE_MODEL = stable_whisper.load_hf_whisper(model_name, device="cpu")
+                logger.info(f"Loaded {model_name} on CPU.")
+            except Exception as e2:
+                logger.error(f"Failed fallback load: {e2}. Loading whisper base as fallback...")
+                _WHISPER_STABLE_MODEL = stable_whisper.load_model("base", device=DEVICE)
+    return _WHISPER_STABLE_MODEL
+
+def trim_trailing_silence_rms(
+    audio_np: np.ndarray,
+    sr: int = 16000,
+    threshold_db: float = -38.0,
+    frame_ms: int = 25
+) -> float:
+    """
+    Calculates the true speech end time by finding the drop in RMS energy
+    to avoid reverb / room decay stretching the end of the last word.
+    Returns:
+        float: trimmed duration in seconds (relative to start of audio_np)
+    """
+    if len(audio_np) == 0:
+        return 0.0
+
+    frame_len = int(sr * (frame_ms / 1000.0))
+    if len(audio_np) < frame_len:
+        return float(len(audio_np) / sr)
+
+    total_frames = len(audio_np) // frame_len
+    rms_values = []
+    for i in range(total_frames):
+        frame = audio_np[i * frame_len : (i + 1) * frame_len]
+        rms = np.sqrt(np.mean(frame**2) + 1e-12)
+        rms_db = 20 * np.log10(rms + 1e-9)
+        rms_values.append(rms_db)
+
+    # Scan backwards from the end to find the first frame exceeding threshold_db
+    last_active_idx = total_frames - 1
+    for idx in range(total_frames - 1, -1, -1):
+        if rms_values[idx] >= threshold_db:
+            last_active_idx = idx
+            break
+
+    # Add a 100ms cushion
+    cushion_frames = int(100 / frame_ms)
+    trim_frame = min(total_frames, last_active_idx + cushion_frames + 1)
+    trimmed_duration = (trim_frame * frame_len) / sr
+    return min(float(len(audio_np) / sr), max(0.1, trimmed_duration))
+
+def reconcile_word_segments(
+    detected_segments: List[Dict[str, Any]],
+    expected_words: List[str],
+    ayah_start_ms: int,
+    ayah_end_ms: int
+) -> List[Dict[str, Any]]:
+    """
+    Mandatory Word-Count Reconciliation:
+    The canonical Quran text is sacred and MUST match the exact Uthmani word list
+    (expected_words = canonical_uthmani_text.split()) 100%:
+      - If len(detected) > len(expected): iteratively merge the two adjacent word segments
+        that have the smallest time gap between them until counts match.
+      - If len(detected) < len(expected): iteratively split the longest duration word segment
+        into two equal halves until counts match.
+      - If detected is empty: uniformly partition [ayah_start_ms, ayah_end_ms] across expected words.
+      - Zip reconciled [start_ms, end_ms] with expected_words so every single canonical word
+        has a guaranteed, gap-normalized start and end timestamp.
+    """
+    num_expected = len(expected_words)
+    if num_expected == 0:
+        return []
+
+    # If no detected segments or invalid bounds, uniformly distribute
+    if not detected_segments:
+        total_span = max(100, ayah_end_ms - ayah_start_ms)
+        step = total_span / num_expected
+        reconciled = []
+        for i, word in enumerate(expected_words):
+            w_start = int(round(ayah_start_ms + i * step))
+            w_end = int(round(ayah_start_ms + (i + 1) * step))
+            reconciled.append({
+                "word_index": i + 1,
+                "text_uthmani": word,
+                "start_ms": w_start,
+                "end_ms": w_end
+            })
+        return reconciled
+
+    # Make working copy of segments with float start and end in ms
+    segs = [{"start_ms": float(s["start_ms"]), "end_ms": float(s["end_ms"])} for s in detected_segments]
+
+    # 1. If len(segs) > num_expected: iteratively merge adjacent segments with smallest gap
+    while len(segs) > num_expected:
+        min_gap = float("inf")
+        merge_idx = 0
+        for i in range(len(segs) - 1):
+            gap = segs[i + 1]["start_ms"] - segs[i]["end_ms"]
+            # prioritize overlapping or minimal gap
+            if gap < min_gap:
+                min_gap = gap
+                merge_idx = i
+
+        # Merge merge_idx and merge_idx + 1
+        merged_seg = {
+            "start_ms": segs[merge_idx]["start_ms"],
+            "end_ms": max(segs[merge_idx]["end_ms"], segs[merge_idx + 1]["end_ms"])
+        }
+        segs = segs[:merge_idx] + [merged_seg] + segs[merge_idx + 2 :]
+
+    # 2. If len(segs) < num_expected: iteratively split the longest segment
+    while len(segs) < num_expected:
+        max_dur = -1.0
+        split_idx = 0
+        for i, s in enumerate(segs):
+            dur = s["end_ms"] - s["start_ms"]
+            if dur > max_dur:
+                max_dur = dur
+                split_idx = i
+
+        target = segs[split_idx]
+        mid = (target["start_ms"] + target["end_ms"]) / 2.0
+        seg1 = {"start_ms": target["start_ms"], "end_ms": mid}
+        seg2 = {"start_ms": mid, "end_ms": target["end_ms"]}
+        segs = segs[:split_idx] + [seg1, seg2] + segs[split_idx + 1 :]
+
+    # Ensure monotonic continuity without negative gaps or out of bounds
+    for i in range(len(segs)):
+        if i == 0:
+            segs[i]["start_ms"] = max(ayah_start_ms, segs[i]["start_ms"])
+        else:
+            if segs[i]["start_ms"] < segs[i - 1]["end_ms"]:
+                segs[i]["start_ms"] = segs[i - 1]["end_ms"]
+        if segs[i]["end_ms"] <= segs[i]["start_ms"]:
+            segs[i]["end_ms"] = segs[i]["start_ms"] + 50.0
+
+    if segs[-1]["end_ms"] > ayah_end_ms:
+        segs[-1]["end_ms"] = ayah_end_ms
+        if segs[-1]["start_ms"] >= segs[-1]["end_ms"]:
+            segs[-1]["start_ms"] = max(ayah_start_ms, segs[-1]["end_ms"] - 50.0)
+
+    # 3. Zip with canonical expected words
+    result = []
+    for i, word in enumerate(expected_words):
+        result.append({
+            "word_index": i + 1,
+            "text_uthmani": word,
+            "start_ms": int(round(segs[i]["start_ms"])),
+            "end_ms": int(round(segs[i]["end_ms"]))
+        })
+
+    return result
+
+def detect_preambles_and_split(words: list) -> Tuple[Optional[str], Optional[float], Optional[int]]:
+    """
+    Given a list of word objects from stable-ts (with .word, .start, .end in seconds relative to chunk),
+    checks if a preamble (Isti'adha or Basmala) is present and where it ends.
+    Returns:
+      (preamble_type, split_time_sec, end_word_index)
+    """
+    if not words:
+        return None, None, None
+
+    norm_words = [normalize_arabic(w.word) for w in words]
+
+    # 1. Isti'adha check: look for 'الرجيم' / 'رجيم' preceded by refuge/shaitan tokens
+    for i, w in enumerate(norm_words):
+        if w in ["الرجيم", "رجيم", "الرجم"] and i >= 1:
+            prefix = " ".join(norm_words[:i + 1])
+            if any(k in prefix for k in ["اعوذ", "اوز", "استعيذ", "نعوذ", "اعود", "اود", "شيطان", "شيطن"]):
+                split_time = words[i].end
+                if i + 1 < len(words):
+                    split_time = (words[i].end + words[i + 1].start) / 2.0
+                return "istiadha", split_time, i
+
+    # Fallback for Isti'adha if 'الرجيم' was slightly mispronounced
+    if len(norm_words) >= 3:
+        for i in range(2, min(7, len(norm_words))):
+            prefix = " ".join(norm_words[:i + 1])
+            if any(k in prefix for k in ["اعوذ", "اوز", "استعيذ", "اعود"]) and fuzz.ratio("اعوذ بالله من الشيطان الرجيم", prefix) >= 60:
+                split_time = words[i].end
+                if i + 1 < len(words):
+                    split_time = (words[i].end + words[i + 1].start) / 2.0
+                return "istiadha", split_time, i
+
+    # 2. Basmala check: look for 'الرحيم' / 'رحيم' preceded by 'بسم' and 'الرحمن'
+    for i, w in enumerate(norm_words):
+        if w in ["الرحيم", "رحيم"] and i >= 2:
+            prefix = " ".join(norm_words[:i + 1])
+            if any(k in prefix for k in ["بسم", "باسم"]) and any(k in prefix for k in ["رحمن", "الرحمن"]):
+                split_time = words[i].end
+                if i + 1 < len(words):
+                    split_time = (words[i].end + words[i + 1].start) / 2.0
+                return "basmala", split_time, i
+
+    # Fallback for Basmala
+    if len(norm_words) >= 3:
+        for i in range(2, min(6, len(norm_words))):
+            prefix = " ".join(norm_words[:i + 1])
+            if any(k in prefix for k in ["بسم", "باسم"]) and fuzz.ratio("بسم الله الرحمن الرحيم", prefix) >= 70:
+                split_time = words[i].end
+                if i + 1 < len(words):
+                    split_time = (words[i].end + words[i + 1].start) / 2.0
+                return "basmala", split_time, i
+
+    return None, None, None
+
+def is_standalone_istiadha(text: str) -> bool:
+    """
+    Fuzzy and phonetic check for Isti'adha (أعوذ بالله من الشيطان الرجيم).
+    Requires at least one refuge keyword OR shaitan keyword to avoid false positives.
+    """
+    norm = normalize_arabic(text)
+    has_refuge = any(w in norm for w in ["اعوذ", "اوز", "استعيذ", "نعوذ", "اعود", "اود"])
+    has_shaitan = any(w in norm for w in ["شيطان", "شيطن"])
+    if not (has_refuge or has_shaitan):
+        return False
+    has_allah = any(w in norm for w in ["بالله", "بلله", "الله"])
+    has_rajim = any(w in norm for w in ["رجيم", "الرجيم", "رجم"])
+    if (has_refuge and has_allah) or (has_shaitan and has_rajim) or (has_refuge and has_shaitan):
+        return True
+    return fuzz.ratio("اعوذ بالله من الشيطان الرجيم", norm) >= 60
+
+def is_standalone_basmala(text: str) -> bool:
+    """
+    Checks if text is Basmala (بسم الله الرحمن الرحيم).
+    """
+    norm = normalize_arabic(text)
+    has_bism = any(w in norm for w in ["بسم", "باسم", "بسمالله"])
+    has_allah = any(w in norm for w in ["بالله", "بلله", "الله"])
+    has_rah = any(w in norm for w in ["الرحمن", "الرحيم", "رحمن", "رحيم"])
+    if (has_bism and has_allah and has_rah) or ("بسم الله" in norm and ("الرحمن" in norm or "الرحيم" in norm)):
+        return True
+    return fuzz.ratio("بسم الله الرحمن الرحيم", norm) >= 70
+
+def find_subchunk_ayah_split(words: list, canonical_norm: str, expected_words: list) -> Optional[float]:
+    """
+    Checks if a chunk contains the complete current Ayah followed by words belonging to the next Ayah.
+    Returns split_time in seconds relative to chunk start if found, else None.
+    """
+    if not words or not expected_words or len(words) <= len(expected_words):
+        return None
+    last_exp_norm = normalize_arabic(expected_words[-1])
+    norm_words = [normalize_arabic(w.word) for w in words]
+    for i in range(len(expected_words) - 1, len(words) - 1):
+        if norm_words[i] == last_exp_norm:
+            prefix_norm = " ".join(norm_words[:i + 1])
+            if fuzz.ratio(canonical_norm, prefix_norm) >= 60:
+                split_time = words[i].end
+                if i + 1 < len(words):
+                    split_time = (words[i].end + words[i + 1].start) / 2.0
+                return split_time
+    return None
+
+def is_preamble(text: str) -> Optional[str]:
+    """Legacy helper maintained for compatibility."""
+    if is_standalone_istiadha(text):
+        return "istiadha"
+    if is_standalone_basmala(text):
+        return "basmala"
+    return None
+
+def run_alignment_pipeline(
+    normalized_wav_path: str,
+    surah_number: int,
+    parts_meta: List[Dict[str, Any]],
+    progress_callback: Optional[Callable[[Dict[str, Any]], None]] = None,
+    recitation_start_sec: Optional[float] = None
+) -> Dict[str, Any]:
+    """
+    Executes the 4-Stage AI Pipeline:
+      Stage 1: Audio Normalization & Part Slicing (pre-done in parts_meta)
+      Stage 2: Silero VAD speech chunking (2s to 25s)
+      Stage 3: Ayah Identification & Constraint Propagation via Tarteel Whisper
+      Stage 4: Word-by-Word Forced Alignment & Word-Count Reconciliation via stable-ts
+    """
+    def notify(stage: str, percent: int, msg: str, extra: Dict[str, Any] = None):
+        if progress_callback:
+            payload = {"stage": stage, "percent": percent, "message": msg}
+            if extra:
+                payload.update(extra)
+            progress_callback(payload)
+        logger.info(f"[{percent}%] ({stage}): {msg}")
+
+    # Load Surah canonical Uthmani data
+    surah_data = get_surah_data(surah_number)
+    canonical_ayahs = surah_data["ayahs"]
+    total_ayahs = len(canonical_ayahs)
+    total_audio_duration_sec = get_audio_duration_sec(normalized_wav_path)
+
+    notify("init", 5, f"Loaded Surah {surah_number} ({surah_data['surah_name_en']}) with {total_ayahs} Ayahs.")
+
+    # Load audio into memory
+    notify("vad", 10, "Loading Silero VAD model...")
+    vad_model, vad_utils = get_vad_model()
+    get_speech_timestamps = vad_utils["get_speech_timestamps"]
+
+    notify("model_load", 15, "Loading Tarteel Whisper + Stable-TS alignment model...")
+    whisper_model = get_alignment_model()
+
+    aligned_ayahs_output = []
+    current_ayah_idx = 0  # 0-indexed in canonical_ayahs
+
+    preamble_meta = {
+        "has_istiadha": False,
+        "istiadha": None,
+        "has_basmala": False,
+        "basmala": None
+    }
+
+    total_parts = len(parts_meta)
+
+    for part_idx, part in enumerate(parts_meta):
+        part_num = part["part_index"]
+        part_file = part["part_file"]
+        part_offset_sec = part["start_sec"]
+        part_global_offset_ms = part["part_global_offset_ms"]
+
+        part_progress_base = 20 + int((part_idx / total_parts) * 70)
+        notify(
+            "part_start",
+            part_progress_base,
+            f"Processing Part {part_num}/{total_parts} (Offset: {part_offset_sec:.1f}s)",
+            {"part_index": part_num, "total_parts": total_parts}
+        )
+
+        # Read part audio via soundfile
+        audio_np, sr = sf.read(part_file, dtype="float32")
+        if audio_np.ndim > 1:
+            audio_np = audio_np.mean(axis=1)
+
+        # Stage 2: Silero VAD Chunking
+        audio_tensor = torch.from_numpy(audio_np)
+        speech_timestamps = get_speech_timestamps(
+            audio_tensor,
+            vad_model,
+            sampling_rate=16000,
+            threshold=0.5,
+            min_silence_duration_ms=450,
+            speech_pad_ms=100
+        )
+
+        # Convert sample indexes to seconds
+        chunks_sec = []
+        for st in speech_timestamps:
+            c_start = st["start"] / 16000.0
+            c_end = st["end"] / 16000.0
+            if (c_end - c_start) >= 0.5:
+                chunks_sec.append({"start_sec": c_start, "end_sec": c_end})
+
+        if not chunks_sec:
+            # Fallback if VAD found no distinct chunks: treat entire part as one chunk
+            chunks_sec.append({"start_sec": 0.0, "end_sec": float(len(audio_np) / 16000.0)})
+
+        logger.info(f"Part {part_num}: Silero VAD identified {len(chunks_sec)} speech chunks.")
+
+        # Stage 3: Ayah Identification & Constraint Propagation
+        chunk_idx = 0
+        while chunk_idx < len(chunks_sec) and current_ayah_idx < total_ayahs:
+            canonical_ayah = canonical_ayahs[current_ayah_idx]
+            ayah_num = canonical_ayah["number_in_surah"]
+            canonical_text = canonical_ayah["text_uthmani"]
+            canonical_norm = canonical_ayah["normalized_text"]
+            expected_words = canonical_ayah["words"]
+
+            # Handle user-specified recitation start offset for Part 1
+            if recitation_start_sec is not None and part_num == 1:
+                ch_cur = chunks_sec[chunk_idx]
+                if ch_cur["end_sec"] <= recitation_start_sec:
+                    chunk_idx += 1
+                    continue
+                elif ch_cur["start_sec"] < recitation_start_sec < ch_cur["end_sec"]:
+                    ch_cur["start_sec"] = recitation_start_sec
+
+            accumulated_chunks = []
+            accumulated_transcription = ""
+
+            # Mid-Ayah Waqf handling: accumulate chunks until canonical Ayah match is found
+            while chunk_idx < len(chunks_sec):
+                ch = chunks_sec[chunk_idx]
+                chunk_dur = ch["end_sec"] - ch["start_sec"]
+                if chunk_dur < 0.2:
+                    chunk_idx += 1
+                    continue
+
+                chunk_audio = audio_np[int(ch["start_sec"] * 16000) : int(ch["end_sec"] * 16000)]
+
+                # Transcribe chunk
+                try:
+                    res = whisper_model.transcribe(chunk_audio, language="ar", vad=False)
+                    chunk_text = res.text.strip()
+                    words = list(res.all_words()) if hasattr(res, "all_words") else []
+                except Exception as e:
+                    logger.warning(f"Whisper transcribe error on chunk {chunk_idx}: {e}")
+                    chunk_text = ""
+                    words = []
+
+                # Preamble detection (Isti'adha / Basmala)
+                # Evaluated primarily at the start of recitation (current_ayah_idx == 0)
+                if current_ayah_idx == 0:
+                    p_type, split_time, end_idx = detect_preambles_and_split(words)
+                    if not p_type:
+                        if is_standalone_istiadha(chunk_text):
+                            p_type = "istiadha"
+                            split_time = ch["end_sec"] - ch["start_sec"]
+                            end_idx = len(words) - 1 if words else 0
+                        elif is_standalone_basmala(chunk_text):
+                            p_type = "basmala"
+                            split_time = ch["end_sec"] - ch["start_sec"]
+                            end_idx = len(words) - 1 if words else 0
+
+                    if p_type == "istiadha":
+                        is_standalone = (end_idx is None or end_idx >= len(words) - 1)
+                        ist_start = int(round((part_offset_sec + ch["start_sec"]) * 1000))
+                        if is_standalone:
+                            ist_end = int(round((part_offset_sec + ch["end_sec"]) * 1000))
+                            preamble_meta["has_istiadha"] = True
+                            preamble_meta["istiadha"] = {
+                                "text": "أَعُوذُ بِٱللَّهِ مِنَ ٱلشَّيْطَانِ ٱلرَّجِيمِ",
+                                "start_ms": ist_start,
+                                "end_ms": ist_end,
+                                "duration_ms": max(100, ist_end - ist_start)
+                            }
+                            logger.info(f"Detected standalone Isti'adha: [{ist_start}ms - {ist_end}ms]")
+                            chunk_idx += 1
+                            continue
+                        else:
+                            ist_end = int(round((part_offset_sec + ch["start_sec"] + split_time) * 1000))
+                            preamble_meta["has_istiadha"] = True
+                            preamble_meta["istiadha"] = {
+                                "text": "أَعُوذُ بِٱللَّهِ مِنَ ٱلشَّيْطَانِ ٱلرَّجِيمِ",
+                                "start_ms": ist_start,
+                                "end_ms": ist_end,
+                                "duration_ms": max(100, ist_end - ist_start)
+                            }
+                            logger.info(f"Detected subchunk Isti'adha: [{ist_start}ms - {ist_end}ms]; slicing remainder at +{split_time:.2f}s")
+                            ch["start_sec"] += split_time
+                            continue
+
+                    if p_type == "basmala" and surah_number > 1:
+                        is_standalone = (end_idx is None or end_idx >= len(words) - 1)
+                        bas_start = int(round((part_offset_sec + ch["start_sec"]) * 1000))
+                        if is_standalone:
+                            bas_end = int(round((part_offset_sec + ch["end_sec"]) * 1000))
+                            preamble_meta["has_basmala"] = True
+                            preamble_meta["basmala"] = {
+                                "text": "بِسْمِ ٱللَّهِ ٱلرَّحْمَٰنِ ٱلرَّحِيمِ",
+                                "start_ms": bas_start,
+                                "end_ms": bas_end,
+                                "duration_ms": max(100, bas_end - bas_start)
+                            }
+                            logger.info(f"Detected standalone Basmala for Surah {surah_number}: [{bas_start}ms - {bas_end}ms]")
+                            chunk_idx += 1
+                            continue
+                        else:
+                            bas_end = int(round((part_offset_sec + ch["start_sec"] + split_time) * 1000))
+                            preamble_meta["has_basmala"] = True
+                            preamble_meta["basmala"] = {
+                                "text": "بِسْمِ ٱللَّهِ ٱلرَّحْمَٰنِ ٱلرَّحِيمِ",
+                                "start_ms": bas_start,
+                                "end_ms": bas_end,
+                                "duration_ms": max(100, bas_end - bas_start)
+                            }
+                            logger.info(f"Detected subchunk Basmala for Surah {surah_number}; slicing remainder at +{split_time:.2f}s")
+                            ch["start_sec"] += split_time
+                            continue
+
+                # Check if current chunk contains current Ayah and extends into next Ayah
+                if not accumulated_chunks:
+                    ayah_split_sec = find_subchunk_ayah_split(words, canonical_norm, expected_words)
+                    if ayah_split_sec:
+                        logger.info(f"Ayah {ayah_num} completed inside chunk at +{ayah_split_sec:.2f}s; slicing remainder for next Ayah")
+                        accumulated_chunks.append({
+                            "start_sec": ch["start_sec"],
+                            "end_sec": ch["start_sec"] + ayah_split_sec
+                        })
+                        accumulated_transcription = " ".join([w.word for w in words if w.end <= ayah_split_sec])
+                        ch["start_sec"] += ayah_split_sec
+                        # Leave chunk_idx at current index so the remainder is processed next
+                        break
+
+                # Lookahead guard: if this chunk matches the NEXT Ayah better, stop accumulating for the current Ayah
+                if accumulated_chunks and (current_ayah_idx + 1) < total_ayahs:
+                    next_canon_norm = canonical_ayahs[current_ayah_idx + 1]["normalized_text"]
+                    chunk_norm = normalize_arabic(chunk_text)
+                    next_sim = max(fuzz.ratio(next_canon_norm, chunk_norm), fuzz.partial_ratio(next_canon_norm, chunk_norm))
+                    curr_sim = max(fuzz.ratio(canonical_norm, chunk_norm), fuzz.partial_ratio(canonical_norm, chunk_norm))
+                    if next_sim >= 60 and next_sim > curr_sim:
+                        logger.info(f"Chunk {chunk_idx} matches next Ayah {ayah_num + 1} ({next_sim}% > {curr_sim}%); ending accumulation for Ayah {ayah_num}")
+                        break
+
+                accumulated_chunks.append(ch)
+                accumulated_transcription += " " + chunk_text
+                accum_norm = normalize_arabic(accumulated_transcription)
+
+                # Similarity comparison
+                sim = fuzz.ratio(canonical_norm, accum_norm)
+                partial_sim = fuzz.partial_ratio(canonical_norm, accum_norm)
+                length_ratio = len(accum_norm) / max(1, len(canonical_norm))
+
+                # Length guard: if accumulated text is already significantly longer than expected Ayah, stop accumulating
+                if len(accumulated_chunks) >= 1 and length_ratio >= 1.6:
+                    logger.info(f"Ayah {ayah_num} reached text length limit (ratio {length_ratio:.2f}); ending accumulation")
+                    chunk_idx += 1
+                    break
+
+                # Check if we covered the ayah:
+                # 1. High full similarity >= 65%
+                # 2. Length ratio close (>= 0.85) with decent partial similarity
+                # 3. Or last word of canonical matches end of accumulated transcription
+                last_expected_norm = normalize_arabic(expected_words[-1]) if expected_words else ""
+                end_match = last_expected_norm in accum_norm.split()[-2:] if last_expected_norm else False
+
+                is_complete = (
+                    sim >= 65 or
+                    (length_ratio >= 0.85 and partial_sim >= 70) or
+                    (length_ratio >= 0.70 and end_match)
+                )
+
+                chunk_idx += 1
+
+                # If complete or if this is the last chunk in the part, stop accumulating
+                if is_complete or chunk_idx >= len(chunks_sec):
+                    break
+
+            if not accumulated_chunks:
+                break
+
+            first_c = accumulated_chunks[0]
+            last_c = accumulated_chunks[-1]
+
+            ayah_local_start_sec = first_c["start_sec"]
+            ayah_local_end_sec = last_c["end_sec"]
+
+            # Compute global boundaries
+            ayah_start_ms = int(round((part_offset_sec + ayah_local_start_sec) * 1000))
+            ayah_end_ms = int(round((part_offset_sec + ayah_local_end_sec) * 1000))
+
+            # Stage 4: Word-by-Word Forced Alignment & Reconciliation
+            ayah_audio_slice = audio_np[int(ayah_local_start_sec * 16000) : int(ayah_local_end_sec * 16000)]
+
+            # Reverb / Room decay end-trim using RMS energy threshold
+            trimmed_dur_sec = trim_trailing_silence_rms(ayah_audio_slice, sr=16000, threshold_db=-38.0)
+            if trimmed_dur_sec < (ayah_local_end_sec - ayah_local_start_sec) and trimmed_dur_sec >= 0.5:
+                ayah_end_ms = ayah_start_ms + int(round(trimmed_dur_sec * 1000))
+                ayah_audio_slice = ayah_audio_slice[: int(trimmed_dur_sec * 16000)]
+
+            ayah_duration_ms = max(100, ayah_end_ms - ayah_start_ms)
+
+            # Forced alignment via stable-ts
+            detected_word_segments = []
+            try:
+                aligned_res = whisper_model.align(ayah_audio_slice, canonical_text, language="ar")
+                if hasattr(aligned_res, "all_words"):
+                    for w in aligned_res.all_words():
+                        detected_word_segments.append({
+                            "text": w.word,
+                            "start_ms": ayah_start_ms + int(round(w.start * 1000)),
+                            "end_ms": ayah_start_ms + int(round(w.end * 1000))
+                        })
+            except Exception as e:
+                logger.warning(f"Stable-ts align failed on Ayah {ayah_num}: {e}")
+
+            # Reconcile word segments: 100% guarantee canonical Uthmani word count match
+            reconciled_words = reconcile_word_segments(
+                detected_segments=detected_word_segments,
+                expected_words=expected_words,
+                ayah_start_ms=ayah_start_ms,
+                ayah_end_ms=ayah_end_ms
+            )
+
+            aligned_ayahs_output.append({
+                "ayah_number": ayah_num,
+                "text_uthmani": canonical_text,
+                "start_ms": ayah_start_ms,
+                "end_ms": ayah_end_ms,
+                "duration_ms": ayah_duration_ms,
+                "word_count": len(reconciled_words),
+                "words": reconciled_words
+            })
+
+            progress_val = part_progress_base + int((current_ayah_idx + 1) / total_ayahs * (70 / total_parts))
+            notify(
+                "ayah_aligned",
+                min(95, progress_val),
+                f"Aligned Ayah {ayah_num}/{total_ayahs} ({len(reconciled_words)} words)",
+                {"current_ayah": ayah_num, "total_ayahs": total_ayahs}
+            )
+
+            current_ayah_idx += 1
+
+    # Final wrap-up
+    notify("complete", 100, "Alignment complete! Ready for karaoke preview and export.")
+
+    final_result = {
+        "surah_number": surah_number,
+        "surah_name_ar": surah_data["surah_name_ar"],
+        "surah_name_en": surah_data["surah_name_en"],
+        "total_duration_ms": int(round(total_audio_duration_sec * 1000)),
+        "parts_processed": total_parts,
+        "model_used": "tarteel-ai/whisper-base-ar-quran + stable-ts",
+        "preamble": preamble_meta,
+        "ayahs": aligned_ayahs_output
+    }
+
+    return final_result

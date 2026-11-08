@@ -1,0 +1,92 @@
+import {
+  HealthResponse,
+  UploadResponse,
+  SuggestSplitsResponse,
+  AlignRequestPayload,
+  ProgressEventPayload
+} from '../types/api.ts';
+import { SurahMeta, AlignmentResult } from '../types/quran.ts';
+
+export async function fetchHealth(): Promise<HealthResponse> {
+  const res = await fetch('/api/health');
+  if (!res.ok) throw new Error('Health check failed');
+  return res.json();
+}
+
+export async function fetchSurahs(): Promise<SurahMeta[]> {
+  const res = await fetch('/api/surahs');
+  if (!res.ok) throw new Error('Failed to load Surah catalog');
+  const data = await res.json();
+  return Array.isArray(data) ? data : (data.surahs || []);
+}
+
+export async function uploadAudioFile(file: File, surahNumber: number): Promise<UploadResponse> {
+  const formData = new FormData();
+  formData.append('file', file);
+  formData.append('surah_number', String(surahNumber));
+
+  const res = await fetch('/api/upload', {
+    method: 'POST',
+    body: formData
+  });
+
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.detail || 'Audio normalization & upload failed');
+  }
+
+  return res.json();
+}
+
+export async function fetchSuggestedSplits(jobId: string): Promise<number[]> {
+  const res = await fetch('/api/suggest-splits', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ job_id: jobId })
+  });
+
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.detail || 'Failed to detect silent splits');
+  }
+
+  const data: SuggestSplitsResponse = await res.json();
+  return data.suggested_splits || [];
+}
+
+export async function startAlignment(payload: AlignRequestPayload): Promise<void> {
+  const res = await fetch('/api/align', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload)
+  });
+
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.detail || 'Alignment start failed');
+  }
+}
+
+export async function fetchAlignmentResult(jobId: string): Promise<AlignmentResult> {
+  const res = await fetch(`/api/result/${jobId}`);
+  if (!res.ok) throw new Error('Could not fetch alignment result JSON');
+  return res.json();
+}
+
+export function subscribeToProgress(
+  jobId: string,
+  onMessage: (event: ProgressEventPayload) => void,
+  onError: (err: Event) => void
+): EventSource {
+  const eventSource = new EventSource(`/api/progress/${jobId}`);
+  eventSource.onmessage = (e) => {
+    try {
+      const data: ProgressEventPayload = JSON.parse(e.data);
+      onMessage(data);
+    } catch (parseErr) {
+      console.warn('Failed to parse SSE payload:', parseErr);
+    }
+  };
+  eventSource.onerror = onError;
+  return eventSource;
+}

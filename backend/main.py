@@ -1,0 +1,338 @@
+import os
+import uuid
+import json
+import logging
+import asyncio
+from typing import List, Dict, Any, Optional
+from fastapi import FastAPI, UploadFile, File, Form, BackgroundTasks, HTTPException, Request
+from fastapi.responses import HTMLResponse, JSONResponse, FileResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
+from fastapi.middleware.cors import CORSMiddleware
+from pydantic import BaseModel
+
+from backend.device import DEVICE, TORCH_DTYPE, COMPUTE_TYPE
+from backend.quran_data import get_surah_list, get_surah_data
+from backend.audio_utils import (
+    check_ffmpeg_installed,
+    get_audio_duration_sec,
+    format_duration,
+    normalize_to_16k_wav,
+    suggest_split_points,
+    slice_audio_into_parts
+)
+from backend.pipeline import run_alignment_pipeline
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
+logger = logging.getLogger("recitation_processor")
+
+app = FastAPI(title="Quran Audio Forced Aligner & Timestamp Studio", version="1.0.0")
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+UPLOADS_DIR = os.path.join(BASE_DIR, "uploads")
+OUTPUTS_DIR = os.path.join(BASE_DIR, "outputs")
+FRONTEND_DIR = os.path.join(BASE_DIR, "frontend")
+
+os.makedirs(UPLOADS_DIR, exist_ok=True)
+os.makedirs(OUTPUTS_DIR, exist_ok=True)
+
+# In-memory job tracking store
+# job_id -> { "status": "...", "progress": 0, "message": "...", "result": ..., "subscribers": [...] }
+JOBS: Dict[str, Dict[str, Any]] = {}
+
+class AlignRequest(BaseModel):
+    job_id: str
+    surah_number: int
+    split_points: List[float] = []
+    recitation_start_sec: Optional[float] = None
+
+@app.get("/api/health")
+def api_health():
+    """Returns system status, ffmpeg detection, and hardware acceleration details."""
+    ffmpeg_ok = check_ffmpeg_installed()
+    return {
+        "status": "healthy",
+        "ffmpeg_installed": ffmpeg_ok,
+        "device": DEVICE,
+        "compute_type": COMPUTE_TYPE,
+        "python_version": "3.11"
+    }
+
+@app.get("/api/surahs")
+def api_surahs():
+    """Returns metadata for all 114 Surahs for the UI dropdown."""
+    return get_surah_list()
+
+@app.get("/api/surah/{surah_number}")
+def api_surah_detail(surah_number: int):
+    """Fetches canonical Uthmani text of a Surah (cached locally)."""
+    if not (1 <= surah_number <= 114):
+        raise HTTPException(status_code=400, detail="Surah number must be 1 to 114")
+    try:
+        return get_surah_data(surah_number)
+    except Exception as e:
+        logger.error(f"Error fetching Surah {surah_number}: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+@app.post("/api/upload")
+async def api_upload(
+    file: UploadFile = File(...),
+    surah_number: int = Form(...)
+):
+    """
+    Step 1: Audio Upload & Normalization.
+    Converts incoming audio to standard 16kHz mono PCM WAV.
+    Returns duration, formatted duration, and initial metadata.
+    """
+    if not (1 <= surah_number <= 114):
+        raise HTTPException(status_code=400, detail="Invalid Surah number")
+
+    job_id = str(uuid.uuid4())
+    job_dir = os.path.join(UPLOADS_DIR, job_id)
+    os.makedirs(job_dir, exist_ok=True)
+
+    orig_ext = os.path.splitext(file.filename)[1].lower() or ".mp3"
+    raw_path = os.path.join(job_dir, f"original{orig_ext}")
+    normalized_path = os.path.join(job_dir, "normalized_16k.wav")
+
+    logger.info(f"Uploading file '{file.filename}' for Surah {surah_number} (job {job_id})...")
+    with open(raw_path, "wb") as f:
+        while chunk := await file.read(1024 * 1024):
+            f.write(chunk)
+
+    try:
+        normalize_to_16k_wav(raw_path, normalized_path)
+        duration_sec = get_audio_duration_sec(normalized_path)
+    except Exception as e:
+        logger.error(f"Normalization failed for job {job_id}: {e}")
+        raise HTTPException(status_code=500, detail=f"Audio processing error: {e}")
+
+    duration_str = format_duration(duration_sec)
+
+    JOBS[job_id] = {
+        "job_id": job_id,
+        "surah_number": surah_number,
+        "normalized_wav": normalized_path,
+        "raw_path": raw_path,
+        "filename": file.filename,
+        "duration_sec": duration_sec,
+        "duration_formatted": duration_str,
+        "status": "ready_for_splitting",
+        "progress": 0,
+        "stage": "idle",
+        "message": f"Audio normalized ({duration_str}). Ready for split confirmation.",
+        "result": None,
+        "events": asyncio.Queue()
+    }
+
+    return {
+        "job_id": job_id,
+        "surah_number": surah_number,
+        "filename": file.filename,
+        "duration_sec": duration_sec,
+        "duration_formatted": duration_str,
+        "audio_url": f"/api/audio/{job_id}"
+    }
+
+@app.get("/api/audio/{job_id}")
+def api_serve_audio(job_id: str):
+    """Streams the normalized WAV audio for WaveSurfer playback with range support."""
+    if job_id not in JOBS:
+        raise HTTPException(status_code=404, detail="Job not found")
+    audio_path = JOBS[job_id]["normalized_wav"]
+    if not os.path.exists(audio_path):
+        raise HTTPException(status_code=404, detail="Audio file not found on disk")
+    return FileResponse(audio_path, media_type="audio/wav")
+
+@app.post("/api/suggest-splits")
+def api_suggest_splits(payload: Dict[str, Any]):
+    """Uses FFmpeg silence detection to propose split points at natural pauses."""
+    job_id = payload.get("job_id")
+    if not job_id or job_id not in JOBS:
+        raise HTTPException(status_code=404, detail="Invalid job_id")
+
+    normalized_wav = JOBS[job_id]["normalized_wav"]
+    try:
+        suggested = suggest_split_points(normalized_wav)
+        return {
+            "job_id": job_id,
+            "suggested_splits": suggested,
+            "count": len(suggested)
+        }
+    except Exception as e:
+        logger.error(f"Error suggesting splits: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+def _run_alignment_task(job_id: str, split_points: List[float], recitation_start_sec: Optional[float] = None):
+    """Background worker for alignment."""
+    job = JOBS.get(job_id)
+    if not job:
+        return
+
+    queue: asyncio.Queue = job["events"]
+    loop = asyncio.new_event_loop()
+    asyncio.set_event_loop(loop)
+
+    def progress_callback(info: Dict[str, Any]):
+        job["stage"] = info.get("stage", "aligning")
+        job["progress"] = info.get("percent", 0)
+        job["message"] = info.get("message", "")
+        # Push to SSE queue
+        loop.run_until_complete(queue.put(info))
+
+    try:
+        normalized_wav = job["normalized_wav"]
+        surah_number = job["surah_number"]
+        parts_dir = os.path.join(UPLOADS_DIR, job_id, "parts")
+
+        # Slice audio into parts
+        parts_meta = slice_audio_into_parts(normalized_wav, split_points, parts_dir)
+        job["parts_meta"] = parts_meta
+
+        # Execute 4-Stage AI Pipeline
+        result = run_alignment_pipeline(
+            normalized_wav_path=normalized_wav,
+            surah_number=surah_number,
+            parts_meta=parts_meta,
+            progress_callback=progress_callback,
+            recitation_start_sec=recitation_start_sec
+        )
+
+        job["result"] = result
+        job["status"] = "completed"
+        job["progress"] = 100
+        job["message"] = "Alignment finished successfully!"
+
+        # Save to outputs directory
+        out_path = os.path.join(OUTPUTS_DIR, f"surah_{surah_number}_timestamps.json")
+        with open(out_path, "w", encoding="utf-8") as f:
+            json.dump(result, f, ensure_ascii=False, indent=2)
+        job["output_file"] = out_path
+
+        loop.run_until_complete(queue.put({"stage": "completed", "percent": 100, "message": "All done!"}))
+
+    except Exception as e:
+        logger.error(f"Job {job_id} failed: {e}", exc_info=True)
+        job["status"] = "failed"
+        job["error"] = str(e)
+        job["message"] = f"Alignment error: {e}"
+        loop.run_until_complete(queue.put({"stage": "failed", "percent": job["progress"], "message": str(e)}))
+    finally:
+        loop.close()
+
+@app.post("/api/align")
+def api_start_align(req: AlignRequest, background_tasks: BackgroundTasks):
+    """
+    Step 3/4: Dispatches the 4-Stage AI alignment pipeline as a background task.
+    """
+    job_id = req.job_id
+    if job_id not in JOBS:
+        raise HTTPException(status_code=404, detail="Job not found")
+
+    job = JOBS[job_id]
+    job["status"] = "processing"
+    job["progress"] = 0
+    job["stage"] = "starting"
+    job["message"] = "Starting alignment pipeline..."
+
+    background_tasks.add_task(_run_alignment_task, job_id, req.split_points, req.recitation_start_sec)
+
+    return {
+        "status": "started",
+        "job_id": job_id,
+        "parts_count": len(req.split_points) + 1
+    }
+
+@app.get("/api/progress/{job_id}")
+async def api_progress_sse(job_id: str, request: Request):
+    """
+    Server-Sent Events (SSE) endpoint for real-time progress updates.
+    """
+    if job_id not in JOBS:
+        raise HTTPException(status_code=404, detail="Job not found")
+
+    job = JOBS[job_id]
+    queue: asyncio.Queue = job["events"]
+
+    async def event_generator():
+        # First send immediate current state
+        init_data = json.dumps({
+            "stage": job.get("stage", "init"),
+            "percent": job.get("progress", 0),
+            "message": job.get("message", "Processing..."),
+            "status": job.get("status", "running")
+        })
+        yield f"data: {init_data}\n\n"
+
+        while True:
+            if await request.is_disconnected():
+                break
+
+            try:
+                # Wait for next event with a timeout for keepalive
+                event_data = await asyncio.wait_for(queue.get(), timeout=2.0)
+                event_data["status"] = job.get("status", "running")
+                yield f"data: {json.dumps(event_data)}\n\n"
+
+                if event_data.get("stage") in ("completed", "failed"):
+                    break
+            except asyncio.TimeoutError:
+                # Keepalive heartbeat
+                yield f": keepalive\n\n"
+
+    return StreamingResponse(event_generator(), media_type="text/event-stream")
+
+@app.get("/api/result/{job_id}")
+def api_get_result(job_id: str):
+    """Fetches final alignment JSON result."""
+    if job_id not in JOBS:
+        raise HTTPException(status_code=404, detail="Job not found")
+    job = JOBS[job_id]
+    if job.get("status") != "completed" or not job.get("result"):
+        return JSONResponse(status_code=202, content={"status": job.get("status", "processing"), "message": job.get("message", "")})
+    return job["result"]
+
+@app.get("/api/export/{job_id}")
+def api_export_json(job_id: str):
+    """Downloads surah_{number}_timestamps.json."""
+    if job_id not in JOBS:
+        raise HTTPException(status_code=404, detail="Job not found")
+    job = JOBS[job_id]
+    surah_num = job.get("surah_number", 1)
+    out_path = job.get("output_file")
+    if not out_path or not os.path.exists(out_path):
+        raise HTTPException(status_code=404, detail="Output file not ready")
+
+    filename = f"surah_{surah_num}_timestamps.json"
+    return FileResponse(
+        out_path,
+        media_type="application/json",
+        filename=filename,
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'}
+    )
+
+# Mount frontend static files and root index
+DIST_DIR = os.path.join(FRONTEND_DIR, "dist")
+
+if os.path.exists(DIST_DIR):
+    assets_dir = os.path.join(DIST_DIR, "assets")
+    if os.path.exists(assets_dir):
+        app.mount("/assets", StaticFiles(directory=assets_dir), name="assets")
+    app.mount("/static", StaticFiles(directory=DIST_DIR), name="static")
+elif os.path.exists(FRONTEND_DIR):
+    app.mount("/static", StaticFiles(directory=FRONTEND_DIR), name="static")
+
+@app.get("/", response_class=HTMLResponse)
+def serve_index():
+    index_file = os.path.join(DIST_DIR, "index.html") if os.path.exists(DIST_DIR) else os.path.join(FRONTEND_DIR, "index.html")
+    if os.path.exists(index_file):
+        with open(index_file, "r", encoding="utf-8") as f:
+            return f.read()
+    return "<h1>Frontend index.html not found</h1>"

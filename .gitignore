@@ -1,0 +1,10 @@
+.venv/
+__pycache__/
+*.pyc
+uploads/
+outputs/
+.cache/
+*.log
+node_modules/
+frontend/dist/
+

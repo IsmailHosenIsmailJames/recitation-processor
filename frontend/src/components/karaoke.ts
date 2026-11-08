@@ -1,0 +1,226 @@
+import { AyahTimestamp, PreambleMeta } from '../types/quran.ts';
+
+export function toArabicNumerals(num: number): string {
+  const arabicDigits = ['٠', '١', '٢', '٣', '٤', '٥', '٦', '٧', '٨', '٩'];
+  return String(num).replace(/[0-9]/g, (d) => arabicDigits[Number(d)]);
+}
+
+export function formatTime(seconds: number): string {
+  if (isNaN(seconds) || seconds < 0) return '00:00:00';
+  const hrs = Math.floor(seconds / 3600);
+  const mins = Math.floor((seconds % 3600) / 60);
+  const secs = Math.floor(seconds % 60);
+  const ms = Math.floor((seconds % 1) * 1000);
+
+  if (hrs > 0) {
+    return `${String(hrs).padStart(2, '0')}:${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+  }
+  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}.${String(ms).padStart(3, '0').slice(0, 2)}`;
+}
+
+export function renderKaraokeAyahs(
+  container: HTMLElement,
+  ayahs: AyahTimestamp[],
+  preamble: PreambleMeta | null
+): void {
+  let html = '';
+
+  // Render Preamble Banner (Isti'adha / Basmala)
+  if (preamble && (preamble.has_istiadha || preamble.has_basmala)) {
+    html += `
+      <div class="preamble-card bg-amber-950/20 border border-amber-500/30 rounded-2xl p-5 mb-5 relative shadow-lg">
+        <div class="flex items-center justify-between border-b border-amber-500/20 pb-2.5 mb-3 text-xs">
+          <span class="flex items-center gap-2 text-amber-400 font-semibold uppercase tracking-wider">
+            <span>🛡️</span>
+            <span>Recitation Preamble</span>
+          </span>
+          <span class="text-amber-400/60 font-mono text-xs">Separated from Quranic text</span>
+        </div>
+        <div class="space-y-3 font-quran text-xl sm:text-2xl text-right text-amber-200/90" dir="rtl">
+    `;
+
+    if (preamble.has_istiadha && preamble.istiadha) {
+      const ist = preamble.istiadha;
+      html += `
+        <div class="flex items-center justify-between gap-4 py-1.5 border-b border-amber-500/10">
+          <div class="font-sans text-xs text-amber-400/80 font-mono flex items-center gap-2" dir="ltr">
+            <button class="px-2.5 py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 transition" onclick="window.seekToMs(${ist.start_ms})">▶ Play</button>
+            <span>${formatTime(ist.start_ms / 1000)} – ${formatTime(ist.end_ms / 1000)}</span>
+          </div>
+          <span class="text-amber-100 font-medium">${ist.text}</span>
+        </div>
+      `;
+    }
+
+    if (preamble.has_basmala && preamble.basmala) {
+      const bas = preamble.basmala;
+      html += `
+        <div class="flex items-center justify-between gap-4 py-1.5">
+          <div class="font-sans text-xs text-amber-400/80 font-mono flex items-center gap-2" dir="ltr">
+            <button class="px-2.5 py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 transition" onclick="window.seekToMs(${bas.start_ms})">▶ Play</button>
+            <span>${formatTime(bas.start_ms / 1000)} – ${formatTime(bas.end_ms / 1000)}</span>
+          </div>
+          <span class="text-amber-100 font-medium">${bas.text}</span>
+        </div>
+      `;
+    }
+
+    html += `
+        </div>
+      </div>
+    `;
+  }
+
+  // Render Ayahs
+  ayahs.forEach((ayah) => {
+    html += `
+      <div class="ayah-card bg-slate-950/80 rounded-2xl p-6 relative group mb-4 border border-slate-800"
+           id="ayah-card-${ayah.ayah_number}" 
+           data-ayah="${ayah.ayah_number}" 
+           data-start-ms="${ayah.start_ms}" 
+           data-end-ms="${ayah.end_ms}">
+        
+        <div class="flex items-center justify-between border-b border-slate-800/80 pb-3 mb-4 text-xs">
+          <div class="flex items-center gap-2">
+            <span class="w-7 h-7 rounded-lg bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 font-bold flex items-center justify-center font-mono">
+              ${ayah.ayah_number}
+            </span>
+            <span class="text-slate-400 font-medium">Ayah ${ayah.ayah_number}</span>
+          </div>
+          
+          <div class="flex items-center gap-3 font-mono text-slate-400">
+            <span>${formatTime(ayah.start_ms / 1000)} – ${formatTime(ayah.end_ms / 1000)}</span>
+            <button class="play-ayah-btn text-xs text-emerald-400 hover:text-emerald-300 bg-emerald-500/10 hover:bg-emerald-500/20 px-2.5 py-1 rounded-lg transition" 
+                    onclick="window.seekToMs(${ayah.start_ms})">
+              ▶ Play Ayah
+            </button>
+          </div>
+        </div>
+
+        <!-- Uthmani Text with Clickable Words -->
+        <div class="font-quran text-2xl sm:text-3xl leading-loose text-right text-slate-100 select-none py-2" dir="rtl">
+    `;
+
+    ayah.words.forEach((word) => {
+      html += `
+        <span class="quran-word inline-block px-1.5 py-0.5 rounded cursor-pointer transition-all duration-150 hover:bg-emerald-500/20 hover:text-emerald-300" 
+              id="word-${ayah.ayah_number}-${word.word_index}"
+              data-ayah="${ayah.ayah_number}"
+              data-word-index="${word.word_index}"
+              data-start-ms="${word.start_ms}"
+              data-end-ms="${word.end_ms}"
+              title="${formatTime(word.start_ms / 1000)} - ${formatTime(word.end_ms / 1000)}"
+              onclick="window.seekToMs(${word.start_ms})">
+          ${word.text_uthmani}
+        </span>
+      `;
+    });
+
+    html += `
+          <span class="ayah-end-symbol font-serif text-emerald-400/90 text-2xl mr-1 select-none">
+            ۝${toArabicNumerals(ayah.ayah_number)}
+          </span>
+        </div>
+
+      </div>
+    `;
+  });
+
+  container.innerHTML = html;
+}
+
+export function setupKaraokeSync(
+  audioEl: HTMLAudioElement,
+  playBtn: HTMLButtonElement,
+  currentTimeEl: HTMLElement,
+  seekSlider: HTMLInputElement,
+  ayahs: AyahTimestamp[]
+): void {
+  let currentActiveWordEl: HTMLElement | null = null;
+  let currentActiveAyahEl: HTMLElement | null = null;
+
+  playBtn.addEventListener('click', () => {
+    if (audioEl.paused) {
+      audioEl.play();
+    } else {
+      audioEl.pause();
+    }
+  });
+
+  audioEl.addEventListener('play', () => {
+    playBtn.textContent = '❚❚';
+  });
+
+  audioEl.addEventListener('pause', () => {
+    playBtn.textContent = '▶';
+  });
+
+  audioEl.addEventListener('timeupdate', () => {
+    const curSec = audioEl.currentTime;
+    const curMs = curSec * 1000;
+    currentTimeEl.textContent = formatTime(curSec);
+
+    if (audioEl.duration) {
+      seekSlider.value = String((curSec / audioEl.duration) * 100);
+    }
+
+    // Find active Ayah
+    let activeAyah: AyahTimestamp | null = null;
+    for (const a of ayahs) {
+      if (curMs >= a.start_ms && curMs <= a.end_ms) {
+        activeAyah = a;
+        break;
+      }
+    }
+
+    // Highlight active Ayah Card
+    if (activeAyah) {
+      const ayahCard = document.getElementById(`ayah-card-${activeAyah.ayah_number}`);
+      if (ayahCard && ayahCard !== currentActiveAyahEl) {
+        if (currentActiveAyahEl) currentActiveAyahEl.classList.remove('ayah-active');
+        ayahCard.classList.add('ayah-active');
+        currentActiveAyahEl = ayahCard;
+
+        // Auto-scroll into view smoothly
+        ayahCard.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      }
+    } else {
+      if (currentActiveAyahEl) {
+        currentActiveAyahEl.classList.remove('ayah-active');
+        currentActiveAyahEl = null;
+      }
+    }
+
+    // Find active Word
+    let activeWordEl: HTMLElement | null = null;
+    if (activeAyah) {
+      for (const w of activeAyah.words) {
+        if (curMs >= w.start_ms && curMs <= w.end_ms) {
+          activeWordEl = document.getElementById(`word-${activeAyah.ayah_number}-${w.word_index}`);
+          break;
+        }
+      }
+    }
+
+    // Highlight active word
+    if (activeWordEl) {
+      if (activeWordEl !== currentActiveWordEl) {
+        if (currentActiveWordEl) currentActiveWordEl.classList.remove('word-active');
+        activeWordEl.classList.add('word-active');
+        currentActiveWordEl = activeWordEl;
+      }
+    } else {
+      if (currentActiveWordEl) {
+        currentActiveWordEl.classList.remove('word-active');
+        currentActiveWordEl = null;
+      }
+    }
+  });
+
+  seekSlider.addEventListener('input', (e) => {
+    const target = e.target as HTMLInputElement;
+    if (audioEl.duration) {
+      audioEl.currentTime = (parseFloat(target.value) / 100) * audioEl.duration;
+    }
+  });
+}
