@@ -10,7 +10,10 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
-from backend.device import DEVICE, TORCH_DTYPE, COMPUTE_TYPE, NUM_WORKERS, CPU_THREADS_PER_WORKER, CPU_COUNT
+from backend.device import (
+    DEVICE, TORCH_DTYPE, COMPUTE_TYPE,
+    get_cpu_config, get_num_workers, get_threads_per_worker
+)
 from backend.quran_data import get_surah_list, get_surah_data
 from backend.audio_utils import (
     check_ffmpeg_installed,
@@ -57,20 +60,44 @@ class AlignRequest(BaseModel):
     split_points: List[float] = []
     recitation_start_sec: Optional[float] = None
 
+class HardwareConfigPayload(BaseModel):
+    threads: int
+
 @app.get("/api/health")
 def api_health():
     """Returns system status, ffmpeg detection, and hardware acceleration details."""
     ffmpeg_ok = check_ffmpeg_installed()
+    config = get_cpu_config()
+    info = config.get_info()
     return {
         "status": "healthy",
         "ffmpeg_installed": ffmpeg_ok,
         "device": DEVICE,
         "compute_type": COMPUTE_TYPE,
-        "cpu_count": CPU_COUNT,
-        "parallel_workers": NUM_WORKERS,
-        "threads_per_worker": CPU_THREADS_PER_WORKER,
+        "cpu_count": info["logical_threads"],
+        "physical_cores": info["physical_cores"],
+        "cpu_model": info["cpu_model"],
+        "active_threads": info["active_threads"],
+        "parallel_workers": info["num_workers"],
+        "threads_per_worker": info["threads_per_worker"],
+        "cpu_percent": info["cpu_percent"],
+        "ram_total_gb": info["ram_total_gb"],
+        "ram_available_gb": info["ram_available_gb"],
         "python_version": "3.11"
     }
+
+@app.get("/api/hardware")
+def api_hardware():
+    """Returns detailed hardware specs, core count, threads, and current utilization."""
+    config = get_cpu_config()
+    return config.get_info()
+
+@app.post("/api/hardware/config")
+def api_hardware_config(payload: HardwareConfigPayload):
+    """Dynamically adjusts CPU thread and worker allocation from the UI."""
+    config = get_cpu_config()
+    updated = config.set_threads(payload.threads)
+    return updated
 
 @app.get("/api/surahs")
 def api_surahs():

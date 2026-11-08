@@ -4,9 +4,10 @@
  */
 
 import { SurahMeta, AlignmentResult } from './types/quran.ts';
-import { StudioState } from './types/api.ts';
+import { StudioState, HardwareInfo } from './types/api.ts';
 import {
-  fetchHealth,
+  fetchHardware,
+  updateHardwareConfig,
   fetchSurahs,
   uploadAudioFile,
   fetchSuggestedSplits,
@@ -63,6 +64,32 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   // DOM Elements - Hardware & Surah
   const deviceBadge = document.getElementById('deviceBadge') as HTMLElement;
+  const deviceBadgeText = document.getElementById('deviceBadgeText') as HTMLElement;
+
+  // Step 1 CPU Allocation Panel
+  const cpuModelText = document.getElementById('cpuModelText') as HTMLElement;
+  const cpuCoresText = document.getElementById('cpuCoresText') as HTMLElement;
+  const activeThreadsBadge = document.getElementById('activeThreadsBadge') as HTMLElement;
+  const cpuThreadSlider = document.getElementById('cpuThreadSlider') as HTMLInputElement;
+  const cpuSliderValue = document.getElementById('cpuSliderValue') as HTMLElement;
+  const cpuWorkerSummary = document.getElementById('cpuWorkerSummary') as HTMLElement;
+  const cpuApplyStatus = document.getElementById('cpuApplyStatus') as HTMLElement;
+  const cpuPresetBtns = document.querySelectorAll('.cpu-preset-btn') as NodeListOf<HTMLButtonElement>;
+
+  // Hardware Modal
+  const hardwareModal = document.getElementById('hardwareModal') as HTMLElement;
+  const closeHardwareModalBtn = document.getElementById('closeHardwareModalBtn') as HTMLButtonElement;
+  const modalPhysicalCores = document.getElementById('modalPhysicalCores') as HTMLElement;
+  const modalLogicalThreads = document.getElementById('modalLogicalThreads') as HTMLElement;
+  const modalRam = document.getElementById('modalRam') as HTMLElement;
+  const modalCpuPercent = document.getElementById('modalCpuPercent') as HTMLElement;
+  const modalCpuModel = document.getElementById('modalCpuModel') as HTMLElement;
+  const modalActiveThreadsLabel = document.getElementById('modalActiveThreadsLabel') as HTMLElement;
+  const modalThreadSlider = document.getElementById('modalThreadSlider') as HTMLInputElement;
+  const modalWorkerDetail = document.getElementById('modalWorkerDetail') as HTMLElement;
+  const modalPresetBtns = document.querySelectorAll('.modal-preset-btn') as NodeListOf<HTMLButtonElement>;
+  const saveHardwareConfigBtn = document.getElementById('saveHardwareConfigBtn') as HTMLButtonElement;
+
   const surahSearchInput = document.getElementById('surahSearchInput') as HTMLInputElement;
   const surahDropdownToggleBtn = document.getElementById('surahDropdownToggleBtn') as HTMLButtonElement;
   const surahDropdownMenu = document.getElementById('surahDropdownMenu') as HTMLElement;
@@ -172,21 +199,144 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
   };
 
-  // 1. Initialize Hardware Detection & Surah Catalog
-  try {
-    const health = await fetchHealth();
-    let badgeHtml = '';
-    if (health.device === 'mps') {
-      badgeHtml = `<span class="inline-block w-2 h-2 rounded-full bg-emerald-400"></span><span class="text-emerald-300 font-medium">⚡ Apple Silicon MPS (float32)</span>`;
-    } else if (health.device === 'cuda') {
-      badgeHtml = `<span class="inline-block w-2 h-2 rounded-full bg-emerald-400"></span><span class="text-emerald-300 font-medium">⚡ NVIDIA CUDA (float16)</span>`;
-    } else {
-      badgeHtml = `<span class="inline-block w-2 h-2 rounded-full bg-blue-400"></span><span class="text-blue-300 font-medium">💻 CPU Mode (float32)</span>`;
+  // 1. Initialize Hardware Detection & CPU Management
+  let currentHardware: HardwareInfo | null = null;
+
+  async function loadAndSyncHardware(): Promise<void> {
+    try {
+      currentHardware = await fetchHardware();
+      renderHardwareUI(currentHardware);
+    } catch (e) {
+      console.warn("Failed to fetch full hardware info:", e);
+      if (deviceBadgeText) deviceBadgeText.textContent = "Hardware Ready";
     }
-    deviceBadge.innerHTML = badgeHtml;
-  } catch {
-    deviceBadge.innerHTML = `<span class="inline-block w-2 h-2 rounded-full bg-amber-400"></span><span>Connecting...</span>`;
   }
+
+  function renderHardwareUI(info: HardwareInfo): void {
+    const pct = Math.round((info.active_threads / info.logical_threads) * 100);
+
+    // Update Header Badge
+    if (deviceBadgeText) {
+      deviceBadgeText.textContent = `${info.physical_cores}C / ${info.logical_threads}T (Active: ${info.active_threads}T)`;
+    }
+
+    // Update Step 1 Inline Controls
+    if (cpuModelText) cpuModelText.textContent = info.cpu_model;
+    if (cpuCoresText) cpuCoresText.textContent = `${info.physical_cores} Cores / ${info.logical_threads} Threads`;
+    if (activeThreadsBadge) activeThreadsBadge.textContent = `${info.active_threads} Threads (${pct}%)`;
+    if (cpuThreadSlider) {
+      cpuThreadSlider.max = String(info.logical_threads);
+      cpuThreadSlider.value = String(info.active_threads);
+    }
+    if (cpuSliderValue) cpuSliderValue.textContent = `${info.active_threads} Threads`;
+    if (cpuWorkerSummary) {
+      cpuWorkerSummary.textContent = `Allocating ${info.active_threads} threads runs ${info.num_workers} parallel workers with ${info.threads_per_worker} threads each. Leaves laptop responsive.`;
+    }
+
+    // Update Modal
+    if (modalPhysicalCores) modalPhysicalCores.textContent = `${info.physical_cores} Cores`;
+    if (modalLogicalThreads) modalLogicalThreads.textContent = `${info.logical_threads} Threads`;
+    if (modalRam) modalRam.textContent = `${info.ram_available_gb} / ${info.ram_total_gb} GB`;
+    if (modalCpuPercent) modalCpuPercent.textContent = `${info.cpu_percent || 0}%`;
+    if (modalCpuModel) modalCpuModel.textContent = info.cpu_model;
+    if (modalThreadSlider) {
+      modalThreadSlider.max = String(info.logical_threads);
+      modalThreadSlider.value = String(info.active_threads);
+    }
+    if (modalActiveThreadsLabel) {
+      modalActiveThreadsLabel.textContent = `${info.active_threads} / ${info.logical_threads} Threads (${pct}%)`;
+    }
+    if (modalWorkerDetail) {
+      modalWorkerDetail.textContent = `Configured for ${info.num_workers} parallel worker instances x ${info.threads_per_worker} threads per worker.`;
+    }
+  }
+
+  async function applyCpuAllocation(threads: number): Promise<void> {
+    try {
+      const updated = await updateHardwareConfig(threads);
+      currentHardware = updated;
+      renderHardwareUI(updated);
+      if (cpuApplyStatus) {
+        cpuApplyStatus.classList.remove('hidden');
+        setTimeout(() => cpuApplyStatus.classList.add('hidden'), 2500);
+      }
+    } catch (e) {
+      console.error("Failed to set CPU threads:", e);
+    }
+  }
+
+  // Header Badge -> Opens Hardware Modal
+  deviceBadge?.addEventListener('click', () => {
+    hardwareModal?.classList.remove('hidden');
+    loadAndSyncHardware();
+  });
+
+  closeHardwareModalBtn?.addEventListener('click', () => {
+    hardwareModal?.classList.add('hidden');
+  });
+
+  hardwareModal?.addEventListener('click', (e) => {
+    if (e.target === hardwareModal) {
+      hardwareModal.classList.add('hidden');
+    }
+  });
+
+  saveHardwareConfigBtn?.addEventListener('click', () => {
+    hardwareModal?.classList.add('hidden');
+  });
+
+  // Step 1 Inline Slider
+  cpuThreadSlider?.addEventListener('input', (e) => {
+    const val = parseInt((e.target as HTMLInputElement).value, 10);
+    if (cpuSliderValue) cpuSliderValue.textContent = `${val} Threads`;
+    if (activeThreadsBadge && currentHardware) {
+      const pct = Math.round((val / currentHardware.logical_threads) * 100);
+      activeThreadsBadge.textContent = `${val} Threads (${pct}%)`;
+    }
+  });
+
+  cpuThreadSlider?.addEventListener('change', (e) => {
+    const val = parseInt((e.target as HTMLInputElement).value, 10);
+    applyCpuAllocation(val);
+  });
+
+  // Step 1 Presets
+  cpuPresetBtns.forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const th = parseInt(btn.dataset.threads || '8', 10);
+      if (currentHardware) {
+        const clamped = Math.min(th, currentHardware.logical_threads);
+        applyCpuAllocation(clamped);
+      }
+    });
+  });
+
+  // Modal Slider & Presets
+  modalThreadSlider?.addEventListener('input', (e) => {
+    const val = parseInt((e.target as HTMLInputElement).value, 10);
+    if (modalActiveThreadsLabel && currentHardware) {
+      const pct = Math.round((val / currentHardware.logical_threads) * 100);
+      modalActiveThreadsLabel.textContent = `${val} / ${currentHardware.logical_threads} Threads (${pct}%)`;
+    }
+  });
+
+  modalThreadSlider?.addEventListener('change', (e) => {
+    const val = parseInt((e.target as HTMLInputElement).value, 10);
+    applyCpuAllocation(val);
+  });
+
+  modalPresetBtns.forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const th = parseInt(btn.dataset.threads || '8', 10);
+      if (currentHardware) {
+        const clamped = Math.min(th, currentHardware.logical_threads);
+        applyCpuAllocation(clamped);
+      }
+    });
+  });
+
+  // Initial load
+  loadAndSyncHardware();
 
   // Load Surahs & Initialize Combobox & Controls
   try {

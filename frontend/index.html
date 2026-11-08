@@ -96,10 +96,11 @@
           </button>
         </div>
 
-        <div id="deviceBadge" class="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-200/80 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300">
-          <span class="inline-block w-2 h-2 rounded-full bg-amber-500 animate-pulse"></span>
-          <span>Detecting Hardware...</span>
-        </div>
+        <button type="button" id="deviceBadge" class="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-200/80 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:border-emerald-500 hover:text-emerald-700 dark:hover:text-emerald-400 transition-all cursor-pointer shadow-sm" title="Click to view hardware details and adjust CPU consumption">
+          <span class="inline-block w-2 h-2 rounded-full bg-blue-500 animate-pulse"></span>
+          <span id="deviceBadgeText">Detecting Hardware...</span>
+          <span class="text-[10px] bg-slate-300/80 dark:bg-slate-700/80 px-1.5 py-0.5 rounded font-mono font-medium">⚙️ Control</span>
+        </button>
         <div id="ffmpegBadge" class="hidden sm:flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-200/80 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300">
           <span class="text-emerald-600 dark:text-emerald-400 font-bold">✓</span> FFmpeg Ready
         </div>
@@ -261,6 +262,52 @@
                   <div id="basmalaSubtitle" class="text-slate-500 dark:text-slate-400 mt-0.5">Audio begins with Basmala before the Ayahs</div>
                 </div>
               </label>
+            </div>
+          </div>
+
+          <!-- CPU Resource Allocation Panel -->
+          <div class="col-span-1 md:col-span-2 bg-slate-50/70 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800 rounded-xl p-4 space-y-3">
+            <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div>
+                <label class="text-sm font-semibold text-slate-900 dark:text-white flex items-center gap-1.5">
+                  <span>⚡</span>
+                  <span>Laptop Processor Consumption (CPU Cores & Threads)</span>
+                </label>
+                <p class="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                  Detected: <span id="cpuModelText" class="font-medium text-slate-700 dark:text-slate-300">Detecting CPU...</span>
+                  (<span id="cpuCoresText" class="text-emerald-600 dark:text-emerald-400 font-mono font-medium">-- Cores / -- Threads</span>)
+                </p>
+              </div>
+              <div class="flex items-center gap-2">
+                <span id="activeThreadsBadge" class="px-2.5 py-1 rounded-md text-xs font-mono font-bold bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20">
+                  8 Threads (67%)
+                </span>
+              </div>
+            </div>
+
+            <!-- Slider & Quick Presets -->
+            <div class="space-y-3 pt-1">
+              <div class="flex items-center gap-4">
+                <input type="range" id="cpuThreadSlider" min="1" max="12" value="8" step="1" 
+                       class="flex-1 h-2 bg-slate-200 dark:bg-slate-800 rounded-lg appearance-none cursor-pointer accent-emerald-500">
+                <span id="cpuSliderValue" class="font-mono text-xs font-bold text-slate-700 dark:text-slate-200 min-w-[75px] text-right">
+                  8 Threads
+                </span>
+              </div>
+
+              <!-- Presets -->
+              <div class="flex flex-wrap items-center gap-2 text-xs">
+                <span class="text-slate-500 text-[11px] font-medium">Quick Presets:</span>
+                <button type="button" class="cpu-preset-btn px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-800 hover:border-emerald-500 text-slate-600 dark:text-slate-400 hover:text-emerald-600 transition" data-threads="2">🌱 Eco (2 Threads)</button>
+                <button type="button" class="cpu-preset-btn px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-800 hover:border-emerald-500 text-slate-600 dark:text-slate-400 hover:text-emerald-600 transition" data-threads="6">⚖️ Balanced (6 Threads)</button>
+                <button type="button" class="cpu-preset-btn px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-800 hover:border-emerald-500 text-slate-600 dark:text-slate-400 hover:text-emerald-600 transition font-medium" data-threads="8">🚀 Performance (8 Threads)</button>
+                <button type="button" class="cpu-preset-btn px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-800 hover:border-emerald-500 text-slate-600 dark:text-slate-400 hover:text-emerald-600 transition font-bold" data-threads="12">🔥 Turbo Max (12 Threads)</button>
+              </div>
+
+              <div class="flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400 pt-0.5">
+                <span id="cpuWorkerSummary">Allocating 8 threads runs 4 parallel workers with 2 threads each. Leaves laptop cool and responsive.</span>
+                <span id="cpuApplyStatus" class="text-emerald-600 dark:text-emerald-400 font-medium hidden">✓ Config Saved</span>
+              </div>
             </div>
           </div>
 
@@ -552,6 +599,101 @@
     </section>
 
   </main>
+
+  <!-- Hardware & CPU Resource Manager Modal -->
+  <div id="hardwareModal" class="hidden fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 dark:bg-slate-950/80 backdrop-blur-sm animate-fade-in">
+    <div class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl max-w-xl w-full p-6 sm:p-8 shadow-2xl relative space-y-6">
+      
+      <!-- Modal Header -->
+      <div class="flex items-start justify-between">
+        <div class="flex items-center gap-3">
+          <div class="w-10 h-10 rounded-xl bg-blue-500/10 text-blue-600 dark:text-blue-400 border border-blue-500/20 flex items-center justify-center text-xl">
+            💻
+          </div>
+          <div>
+            <h3 class="text-lg font-bold text-slate-900 dark:text-white">Laptop Hardware & CPU Manager</h3>
+            <p class="text-xs text-slate-500 dark:text-slate-400">Configure multi-core processor consumption and parallel workers.</p>
+          </div>
+        </div>
+        <button type="button" id="closeHardwareModalBtn" class="text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 text-xl font-bold p-1">
+          ✕
+        </button>
+      </div>
+
+      <!-- Live Hardware Stat Cards -->
+      <div class="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs font-mono">
+        <div class="bg-slate-50 dark:bg-slate-950 p-3 rounded-xl border border-slate-200 dark:border-slate-800">
+          <span class="text-slate-500 text-[10px] uppercase font-sans font-semibold">Physical Cores</span>
+          <div id="modalPhysicalCores" class="text-base font-bold text-slate-900 dark:text-white mt-0.5">--</div>
+        </div>
+        <div class="bg-slate-50 dark:bg-slate-950 p-3 rounded-xl border border-slate-200 dark:border-slate-800">
+          <span class="text-slate-500 text-[10px] uppercase font-sans font-semibold">Total Threads</span>
+          <div id="modalLogicalThreads" class="text-base font-bold text-emerald-600 dark:text-emerald-400 mt-0.5">--</div>
+        </div>
+        <div class="bg-slate-50 dark:bg-slate-950 p-3 rounded-xl border border-slate-200 dark:border-slate-800">
+          <span class="text-slate-500 text-[10px] uppercase font-sans font-semibold">Available RAM</span>
+          <div id="modalRam" class="text-base font-bold text-slate-900 dark:text-white mt-0.5">-- GB</div>
+        </div>
+        <div class="bg-slate-50 dark:bg-slate-950 p-3 rounded-xl border border-slate-200 dark:border-slate-800">
+          <span class="text-slate-500 text-[10px] uppercase font-sans font-semibold">Live CPU Load</span>
+          <div id="modalCpuPercent" class="text-base font-bold text-blue-600 dark:text-blue-400 mt-0.5">--%</div>
+        </div>
+      </div>
+
+      <!-- CPU Model Banner -->
+      <div class="bg-slate-50 dark:bg-slate-950/80 p-3 rounded-xl border border-slate-200 dark:border-slate-800 flex items-center justify-between text-xs">
+        <span class="text-slate-500">Processor:</span>
+        <span id="modalCpuModel" class="font-bold text-slate-800 dark:text-slate-200">Detecting...</span>
+      </div>
+
+      <!-- Thread Slider Control -->
+      <div class="space-y-3 pt-2">
+        <div class="flex items-center justify-between">
+          <label class="text-xs font-bold text-slate-800 dark:text-slate-200">
+            Active CPU Threads to Consume
+          </label>
+          <span id="modalActiveThreadsLabel" class="text-xs font-mono font-bold text-emerald-600 dark:text-emerald-400">
+            8 / 12 Threads
+          </span>
+        </div>
+
+        <input type="range" id="modalThreadSlider" min="1" max="12" value="8" step="1"
+               class="w-full h-2.5 bg-slate-200 dark:bg-slate-800 rounded-lg appearance-none cursor-pointer accent-emerald-500">
+
+        <!-- Presets -->
+        <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-1 text-xs">
+          <button type="button" class="modal-preset-btn p-2 rounded-xl border border-slate-200 dark:border-slate-800 hover:border-emerald-500 text-left transition" data-threads="2">
+            <div class="font-bold text-slate-800 dark:text-slate-200">🌱 Eco</div>
+            <div class="text-[10px] text-slate-500">2 Threads (Quiet)</div>
+          </button>
+          <button type="button" class="modal-preset-btn p-2 rounded-xl border border-slate-200 dark:border-slate-800 hover:border-emerald-500 text-left transition" data-threads="6">
+            <div class="font-bold text-slate-800 dark:text-slate-200">⚖️ Balanced</div>
+            <div class="text-[10px] text-slate-500">6 Threads (50%)</div>
+          </button>
+          <button type="button" class="modal-preset-btn p-2 rounded-xl border border-slate-200 dark:border-slate-800 hover:border-emerald-500 text-left transition" data-threads="8">
+            <div class="font-bold text-slate-800 dark:text-slate-200">🚀 Fast</div>
+            <div class="text-[10px] text-slate-500">8 Threads (67%)</div>
+          </button>
+          <button type="button" class="modal-preset-btn p-2 rounded-xl border border-slate-200 dark:border-slate-800 hover:border-emerald-500 text-left transition" data-threads="12">
+            <div class="font-bold text-slate-800 dark:text-slate-200">🔥 Turbo Max</div>
+            <div class="text-[10px] text-slate-500">12 Threads (100%)</div>
+          </button>
+        </div>
+
+        <p id="modalWorkerDetail" class="text-xs text-slate-500 dark:text-slate-400 bg-emerald-500/5 p-3 rounded-lg border border-emerald-500/10">
+          Allocating 8 threads runs 4 parallel worker instances with 2 threads each.
+        </p>
+      </div>
+
+      <!-- Action Button -->
+      <div class="flex items-center justify-end gap-3 pt-2">
+        <button type="button" id="saveHardwareConfigBtn" class="px-5 py-2.5 rounded-xl font-medium text-xs text-slate-950 bg-emerald-400 hover:bg-emerald-300 active:scale-95 transition shadow-lg shadow-emerald-500/20">
+          Save & Apply Configuration
+        </button>
+      </div>
+
+    </div>
+  </div>
 
   <!-- Footer -->
   <footer class="border-t border-slate-200 dark:border-slate-800/80 bg-slate-50 dark:bg-slate-950 py-6 mt-12 text-center text-xs text-slate-500 dark:text-slate-400 transition-colors duration-200">

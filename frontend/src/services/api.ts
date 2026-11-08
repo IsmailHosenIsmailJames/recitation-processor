@@ -1,5 +1,6 @@
 import {
   HealthResponse,
+  HardwareInfo,
   UploadResponse,
   SuggestSplitsResponse,
   AlignRequestPayload,
@@ -10,6 +11,22 @@ import { SurahMeta, AlignmentResult } from '../types/quran.ts';
 export async function fetchHealth(): Promise<HealthResponse> {
   const res = await fetch('/api/health');
   if (!res.ok) throw new Error('Health check failed');
+  return res.json();
+}
+
+export async function fetchHardware(): Promise<HardwareInfo> {
+  const res = await fetch('/api/hardware');
+  if (!res.ok) throw new Error('Hardware info failed');
+  return res.json();
+}
+
+export async function updateHardwareConfig(threads: number): Promise<HardwareInfo> {
+  const res = await fetch('/api/hardware/config', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ threads })
+  });
+  if (!res.ok) throw new Error('Failed to update CPU config');
   return res.json();
 }
 

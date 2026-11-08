@@ -10,7 +10,10 @@ from typing import List, Dict, Any, Tuple, Optional, Callable
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from rapidfuzz import fuzz
 
-from backend.device import DEVICE, TORCH_DTYPE, COMPUTE_TYPE, NUM_WORKERS, CPU_THREADS_PER_WORKER
+from backend.device import (
+    DEVICE, TORCH_DTYPE, COMPUTE_TYPE,
+    get_num_workers, get_threads_per_worker
+)
 from backend.quran_data import normalize_arabic, get_surah_data
 from backend.audio_utils import get_audio_duration_sec
 
@@ -137,25 +140,27 @@ def get_alignment_model():
         model_target = ct2_local_path if os.path.exists(ct2_local_path) else "base"
         ct2_device = "cpu" if DEVICE == "mps" else DEVICE
         ct2_compute_type = "int8" if DEVICE == "cpu" else COMPUTE_TYPE
+        workers = get_num_workers()
+        threads = get_threads_per_worker()
 
-        logger.info(f"Loading {model_target} via faster-whisper on device='{ct2_device}', compute_type='{ct2_compute_type}', workers={NUM_WORKERS}, threads={CPU_THREADS_PER_WORKER}...")
+        logger.info(f"Loading {model_target} via faster-whisper on device='{ct2_device}', compute_type='{ct2_compute_type}', workers={workers}, threads={threads}...")
         try:
             _WHISPER_STABLE_MODEL = stable_whisper.load_faster_whisper(
                 model_target,
                 device=ct2_device,
                 compute_type=ct2_compute_type,
-                cpu_threads=CPU_THREADS_PER_WORKER,
-                num_workers=NUM_WORKERS
+                cpu_threads=threads,
+                num_workers=workers
             )
-            logger.info(f"Successfully loaded faster-whisper model ({model_target}) with {NUM_WORKERS} parallel workers.")
+            logger.info(f"Successfully loaded faster-whisper model ({model_target}) with {workers} parallel workers.")
         except Exception as e:
             logger.warning(f"Failed loading faster-whisper model ({e}). Retrying with base fallback...")
             _WHISPER_STABLE_MODEL = stable_whisper.load_faster_whisper(
                 "base",
                 device=ct2_device,
                 compute_type=ct2_compute_type,
-                cpu_threads=CPU_THREADS_PER_WORKER,
-                num_workers=NUM_WORKERS
+                cpu_threads=threads,
+                num_workers=workers
             )
     return _WHISPER_STABLE_MODEL
 
@@ -438,8 +443,9 @@ def run_alignment_pipeline(
     # Stage 2: Transcribe Full Recitation Audio with faster-whisper
     total_parts = len(parts_meta)
     all_transcribed_words = []
+    num_workers = get_num_workers()
 
-    notify("transcribe_start", 20, f"Transcribing audio stream across {NUM_WORKERS} CPU worker threads...")
+    notify("transcribe_start", 20, f"Transcribing audio stream across {num_workers} CPU worker threads...")
 
     def transcribe_part_task(p):
         p_file = p["part_file"]
@@ -466,7 +472,7 @@ def run_alignment_pipeline(
             logger.error(f"Error transcribing part {p_file}: {e}")
         return p["part_index"], words_out
 
-    with ThreadPoolExecutor(max_workers=min(NUM_WORKERS, total_parts)) as executor:
+    with ThreadPoolExecutor(max_workers=min(num_workers, total_parts)) as executor:
         part_futures = [executor.submit(transcribe_part_task, p) for p in parts_meta]
         part_results = []
         for fut in as_completed(part_futures):
@@ -551,7 +557,7 @@ def run_alignment_pipeline(
             logger.info(f"Anchored Basmala preamble before Ayah {first_ayah_num}: [{preamble_meta['basmala']['start_ms']}ms - {bas_end_ms}ms]")
 
     # Stage 4: Determine Ayah Boundaries & Parallel Micro-Alignment
-    notify("alignment_start", 50, f"Aligning {total_ayahs} Ayahs in parallel across {NUM_WORKERS} workers...")
+    notify("alignment_start", 50, f"Aligning {total_ayahs} Ayahs in parallel across {num_workers} workers...")
 
     # Determine baseline boundary [start_sec, end_sec] for each Ayah
     ayah_tasks = []
@@ -628,7 +634,7 @@ def run_alignment_pipeline(
         }
 
     aligned_ayahs_output = []
-    with ThreadPoolExecutor(max_workers=NUM_WORKERS) as executor:
+    with ThreadPoolExecutor(max_workers=num_workers) as executor:
         align_futures = {executor.submit(align_single_ayah_task, t): t["ayah_number"] for t in ayah_tasks}
         completed_ayahs = 0
         for fut in as_completed(align_futures):

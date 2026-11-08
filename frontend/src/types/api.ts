@@ -5,7 +5,30 @@ export interface HealthResponse {
   ffmpeg_installed: boolean;
   device: string;
   compute_type: string;
+  cpu_count: number;
+  physical_cores?: number;
+  cpu_model?: string;
+  active_threads?: number;
+  parallel_workers?: number;
+  threads_per_worker?: number;
+  cpu_percent?: number;
+  ram_total_gb?: number;
+  ram_available_gb?: number;
   python_version: string;
+}
+
+export interface HardwareInfo {
+  cpu_model: string;
+  physical_cores: number;
+  logical_threads: number;
+  active_threads: number;
+  num_workers: number;
+  threads_per_worker: number;
+  cpu_percent: number;
+  ram_total_gb: number;
+  ram_available_gb: number;
+  device: string;
+  compute_type: string;
 }
 
 export interface UploadResponse {
