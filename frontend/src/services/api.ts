@@ -5,6 +5,7 @@ import {
   UploadResponse,
   SuggestSplitsResponse,
   AlignRequestPayload,
+  MultiSegmentAlignRequestPayload,
   ProgressEventPayload
 } from '../types/api.ts';
 import { SurahMeta, AlignmentResult } from '../types/quran.ts';
@@ -105,6 +106,19 @@ export async function startAlignment(payload: AlignRequestPayload): Promise<void
   if (!res.ok) {
     const err = await res.json().catch(() => ({}));
     throw new Error(err.detail || 'Alignment start failed');
+  }
+}
+
+export async function startMultiAlignment(payload: MultiSegmentAlignRequestPayload): Promise<void> {
+  const res = await fetch('/api/align-multi', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload)
+  });
+
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.detail || 'Salat multi-segment alignment start failed');
   }
 }
 

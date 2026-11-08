@@ -975,3 +975,184 @@ def run_alignment_pipeline(
     }
 
     return final_result
+
+
+def run_multi_segment_pipeline(
+    normalized_wav_path: str,
+    segments: List[Dict[str, Any]],
+    work_dir: str,
+    progress_callback: Optional[Callable[[Dict[str, Any]], None]] = None,
+    model_choice: str = "tarteel-base"
+) -> Dict[str, Any]:
+    """
+    Executes Forced Alignment for Salat Jama'ah / Multi-Surah Recitation.
+    Takes a single continuous audio/video file and a list of user-defined segments,
+    such as:
+      Segment 1: [00:04 - 00:48] -> Surah 1 (Al-Fatihah), Ayahs 1-7
+      Segment 2: [00:52 - 02:30] -> Surah 67 (Al-Mulk), Ayahs 1-10
+      Segment 3: [03:45 - 04:30] -> Surah 1 (Al-Fatihah), Ayahs 1-7 (Rak'ah 2)
+      Segment 4: [04:32 - 06:10] -> Surah 67 (Al-Mulk), Ayahs 11-20
+
+    For each segment:
+      1. Slices the pristine audio WAV in memory.
+      2. Runs the 4-Stage Needleman-Wunsch DP alignment for that segment's Surah & Ayahs.
+      3. Offsets all word & ayah timestamps by the segment's start time in milliseconds,
+         yielding global timeline positions.
+      4. Merges into a unified Salat JSON output containing both structured segments
+         and a flat chronological `all_ayahs` stream for direct karaoke playback.
+    """
+    def notify(stage: str, percent: int, msg: str, extra: Dict[str, Any] = None):
+        if progress_callback:
+            payload = {"stage": stage, "percent": percent, "message": msg}
+            if extra:
+                payload.update(extra)
+            progress_callback(payload)
+        logger.info(f"[{percent}%] (Salat Multi-Segment): {msg}")
+
+    if not segments:
+        raise ValueError("At least one recitation segment must be specified for Salat Jama'ah alignment.")
+
+    # Sort segments by start time
+    sorted_segments = sorted(segments, key=lambda s: float(s.get("start_sec", 0.0)))
+    total_segments = len(sorted_segments)
+
+    notify("init", 2, f"Preparing Salat Jama'ah alignment for {total_segments} recitation segment(s)...")
+
+    # Read the full recording
+    audio_np, sr = sf.read(normalized_wav_path, dtype="float32")
+    if audio_np.ndim > 1:
+        audio_np = audio_np.mean(axis=1)
+    total_audio_duration_sec = len(audio_np) / float(sr)
+
+    os.makedirs(work_dir, exist_ok=True)
+    processed_segments: List[Dict[str, Any]] = []
+    all_ayahs: List[Dict[str, Any]] = []
+    last_model_used = ""
+
+    for idx, seg in enumerate(sorted_segments):
+        seg_id = seg.get("segment_id", idx + 1)
+        seg_label = seg.get("label") or f"Segment {idx + 1}"
+        surah_num = int(seg.get("surah_number", 1))
+        start_ayah = int(seg.get("start_ayah", 1))
+        end_ayah = int(seg["end_ayah"]) if seg.get("end_ayah") is not None else None
+        has_istiadha = bool(seg.get("has_istiadha", True))
+        has_basmala = bool(seg.get("has_basmala", True))
+
+        s_sec = max(0.0, float(seg.get("start_sec", 0.0)))
+        e_sec = min(total_audio_duration_sec, float(seg.get("end_sec", total_audio_duration_sec)))
+        if e_sec <= s_sec + 0.5:
+            logger.warning(f"Segment {seg_label} has invalid duration [{s_sec}s - {e_sec}s]. Adjusting end to {s_sec + 2.0}s.")
+            e_sec = min(total_audio_duration_sec, s_sec + 2.0)
+
+        seg_start_idx = int(s_sec * sr)
+        seg_end_idx = int(e_sec * sr)
+        seg_audio = audio_np[seg_start_idx:seg_end_idx]
+
+        seg_wav_path = os.path.join(work_dir, f"segment_{seg_id}.wav")
+        sf.write(seg_wav_path, seg_audio, sr)
+
+        base_pct = 5 + int((idx / total_segments) * 90)
+        seg_pct_span = int(90 / total_segments)
+
+        def make_segment_progress_cb(seg_idx=idx, s_label=seg_label, b_pct=base_pct, p_span=seg_pct_span):
+            def cb(p_info: Dict[str, Any]):
+                sub_pct = p_info.get("percent", 0)
+                curr_pct = b_pct + int((sub_pct / 100.0) * p_span)
+                sub_msg = p_info.get("message", "")
+                notify(
+                    p_info.get("stage", "aligning"),
+                    min(96, curr_pct),
+                    f"[{seg_idx + 1}/{total_segments}] {s_label}: {sub_msg}",
+                    extra={
+                        "current_segment": seg_idx + 1,
+                        "total_segments": total_segments,
+                        "segment_label": s_label,
+                        "current_ayah": p_info.get("current_ayah"),
+                        "total_ayahs": p_info.get("total_ayahs")
+                    }
+                )
+            return cb
+
+        logger.info(f"Processing segment {seg_id} '{seg_label}' (Surah {surah_num}) [{s_sec:.2f}s - {e_sec:.2f}s]...")
+        seg_result = run_alignment_pipeline(
+            normalized_wav_path=seg_wav_path,
+            surah_number=surah_num,
+            parts_meta=[],
+            progress_callback=make_segment_progress_cb(),
+            recitation_start_sec=0.0,
+            start_ayah=start_ayah,
+            end_ayah=end_ayah,
+            expect_istiadha=has_istiadha,
+            expect_basmala=has_basmala,
+            model_choice=model_choice
+        )
+
+        last_model_used = seg_result.get("model_used", last_model_used)
+        offset_ms = int(round(s_sec * 1000))
+
+        # Adjust preamble timestamps with global offset
+        preamble = seg_result.get("preamble") or {}
+        if preamble.get("has_istiadha") and preamble.get("istiadha"):
+            preamble["istiadha"]["start_ms"] += offset_ms
+            preamble["istiadha"]["end_ms"] += offset_ms
+
+        if preamble.get("has_basmala") and preamble.get("basmala"):
+            preamble["basmala"]["start_ms"] += offset_ms
+            preamble["basmala"]["end_ms"] += offset_ms
+
+        # Adjust ayah & word timestamps with global offset
+        seg_ayahs = seg_result.get("ayahs") or []
+        for ayah in seg_ayahs:
+            ayah["start_ms"] += offset_ms
+            ayah["end_ms"] += offset_ms
+            ayah["segment_id"] = seg_id
+            ayah["segment_label"] = seg_label
+            ayah["surah_number"] = surah_num
+            ayah["surah_name_en"] = seg_result["surah_name_en"]
+            ayah["surah_name_ar"] = seg_result["surah_name_ar"]
+
+            if ayah.get("words"):
+                for w in ayah["words"]:
+                    w["start_ms"] += offset_ms
+                    w["end_ms"] += offset_ms
+
+            all_ayahs.append(ayah)
+
+        processed_seg = {
+            "segment_id": seg_id,
+            "label": seg_label,
+            "surah_number": surah_num,
+            "surah_name_ar": seg_result["surah_name_ar"],
+            "surah_name_en": seg_result["surah_name_en"],
+            "start_ayah": seg_result["start_ayah"],
+            "end_ayah": seg_result["end_ayah"],
+            "is_partial": seg_result["is_partial"],
+            "start_sec": s_sec,
+            "end_sec": e_sec,
+            "start_ms": offset_ms,
+            "end_ms": int(round(e_sec * 1000)),
+            "duration_ms": int(round((e_sec - s_sec) * 1000)),
+            "preamble": preamble,
+            "ayahs": seg_ayahs
+        }
+        processed_segments.append(processed_seg)
+
+    # Sort flat ayahs by start_ms
+    all_ayahs.sort(key=lambda a: a["start_ms"])
+
+    notify("complete", 100, f"Salat recitation alignment complete! Aligned {len(all_ayahs)} Ayahs across {total_segments} segment(s).")
+
+    final_result = {
+        "mode": "salat_jammat",
+        "total_duration_ms": int(round(total_audio_duration_sec * 1000)),
+        "segments_count": len(processed_segments),
+        "model_used": last_model_used or model_choice,
+        "model_choice": model_choice,
+        "device": DEVICE,
+        "compute_type": COMPUTE_TYPE,
+        "segments": processed_segments,
+        "all_ayahs": all_ayahs
+    }
+
+    return final_result
+

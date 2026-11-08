@@ -25,7 +25,12 @@ from backend.audio_utils import (
     slice_audio_into_parts,
     is_video_file
 )
-from backend.pipeline import run_alignment_pipeline, get_models_info, invalidate_model_cache
+from backend.pipeline import (
+    run_alignment_pipeline,
+    run_multi_segment_pipeline,
+    get_models_info,
+    invalidate_model_cache
+)
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
 logger = logging.getLogger("recitation_processor")
@@ -58,6 +63,27 @@ class AlignRequest(BaseModel):
     start_ayah: Optional[int] = 1
     end_ayah: Optional[int] = None
     has_istiadha: Optional[bool] = True
+    has_basmala: Optional[bool] = True
+    split_points: List[float] = []
+    recitation_start_sec: Optional[float] = None
+    model_choice: Optional[str] = None
+
+class RecitationSegment(BaseModel):
+    segment_id: int
+    label: Optional[str] = None
+    surah_number: int
+    start_ayah: int = 1
+    end_ayah: Optional[int] = None
+    start_sec: float
+    end_sec: float
+    has_istiadha: bool = True
+    has_basmala: bool = True
+
+class MultiSegmentAlignRequest(BaseModel):
+    job_id: str
+    mode: str = "salat_jammat"
+    segments: List[RecitationSegment]
+    model_choice: Optional[str] = None
     has_basmala: Optional[bool] = True
     split_points: List[float] = []
     recitation_start_sec: Optional[float] = None
@@ -127,7 +153,7 @@ def api_surah_detail(surah_number: int):
 @app.post("/api/upload")
 async def api_upload(
     file: UploadFile = File(...),
-    surah_number: int = Form(...),
+    surah_number: Optional[int] = Form(1),
     start_ayah: int = Form(1),
     end_ayah: Optional[int] = Form(None),
     has_istiadha: bool = Form(True),
@@ -384,6 +410,104 @@ def api_start_align(req: AlignRequest, background_tasks: BackgroundTasks):
         "model_choice": model_choice
     }
 
+def _run_multi_segment_alignment_task(
+    job_id: str,
+    segments: List[Dict[str, Any]],
+    model_choice: Optional[str] = None
+):
+    """Background worker for Salat Jama'ah / Multi-Segment alignment."""
+    job = JOBS.get(job_id)
+    if not job:
+        return
+
+    queue: asyncio.Queue = job["events"]
+    loop = asyncio.new_event_loop()
+    asyncio.set_event_loop(loop)
+
+    def progress_callback(info: Dict[str, Any]):
+        job["stage"] = info.get("stage", "aligning")
+        job["progress"] = info.get("percent", 0)
+        job["message"] = info.get("message", "")
+        if queue is not None:
+            loop.run_until_complete(queue.put(info))
+
+    try:
+        normalized_wav = job["normalized_wav"]
+        work_dir = os.path.join(UPLOADS_DIR, job_id, "segments")
+        chosen_model = model_choice or job.get("model_choice") or get_default_model_choice()
+        job["model_choice"] = chosen_model
+
+        result = run_multi_segment_pipeline(
+            normalized_wav_path=normalized_wav,
+            segments=segments,
+            work_dir=work_dir,
+            progress_callback=progress_callback,
+            model_choice=chosen_model
+        )
+
+        result["is_video"] = job.get("is_video", False)
+        result["video_url"] = job.get("video_url")
+        result["audio_url"] = job.get("audio_url")
+        result["filename"] = job.get("filename")
+
+        job["result"] = result
+        job["status"] = "completed"
+        job["progress"] = 100
+        job["message"] = "Salat alignment finished successfully!"
+
+        out_path = os.path.join(OUTPUTS_DIR, f"salat_jammat_{job_id[:8]}_timestamps.json")
+        with open(out_path, "w", encoding="utf-8") as f:
+            json.dump(result, f, ensure_ascii=False, indent=2)
+        job["output_file"] = out_path
+
+        if queue is not None:
+            loop.run_until_complete(queue.put({"stage": "completed", "percent": 100, "message": "All done!"}))
+
+    except Exception as e:
+        logger.error(f"Multi-segment job {job_id} failed: {e}", exc_info=True)
+        job["status"] = "failed"
+        job["error"] = str(e)
+        job["message"] = f"Alignment error: {e}"
+        if queue is not None:
+            loop.run_until_complete(queue.put({"stage": "failed", "percent": job["progress"], "message": str(e)}))
+    finally:
+        loop.close()
+
+@app.post("/api/align-multi")
+def api_start_multi_align(req: MultiSegmentAlignRequest, background_tasks: BackgroundTasks):
+    """
+    Dispatches multi-segment forced alignment for Salat Jama'ah prayer recitations.
+    """
+    job_id = req.job_id
+    if job_id not in JOBS:
+        raise HTTPException(status_code=404, detail="Job not found")
+
+    job = JOBS[job_id]
+    job["status"] = "processing"
+    job["progress"] = 0
+    job["stage"] = "starting"
+    job["message"] = "Starting Salat Jama'ah alignment pipeline..."
+    job["mode"] = req.mode
+
+    model_choice = req.model_choice or job.get("model_choice") or get_default_model_choice()
+    job["model_choice"] = model_choice
+
+    seg_dicts = [s.model_dump() for s in req.segments]
+    background_tasks.add_task(
+        _run_multi_segment_alignment_task,
+        job_id,
+        seg_dicts,
+        model_choice
+    )
+
+    return {
+        "status": "started",
+        "job_id": job_id,
+        "mode": req.mode,
+        "segments_count": len(req.segments),
+        "model_choice": model_choice
+    }
+
 @app.get("/api/progress/{job_id}")
 async def api_progress_sse(job_id: str, request: Request):
     """
@@ -435,16 +559,21 @@ def api_get_result(job_id: str):
 
 @app.get("/api/export/{job_id}")
 def api_export_json(job_id: str):
-    """Downloads surah_{number}_timestamps.json."""
+    """Downloads surah_{number}_timestamps.json or salat_jammat_{job_id}_timestamps.json."""
     if job_id not in JOBS:
         raise HTTPException(status_code=404, detail="Job not found")
     job = JOBS[job_id]
-    surah_num = job.get("surah_number", 1)
     out_path = job.get("output_file")
     if not out_path or not os.path.exists(out_path):
         raise HTTPException(status_code=404, detail="Output file not ready")
 
-    filename = f"surah_{surah_num}_timestamps.json"
+    mode = job.get("mode", "single")
+    if mode == "salat_jammat":
+        filename = f"salat_jammat_{job_id[:8]}_timestamps.json"
+    else:
+        surah_num = job.get("surah_number", 1)
+        filename = f"surah_{surah_num}_timestamps.json"
+
     return FileResponse(
         out_path,
         media_type="application/json",

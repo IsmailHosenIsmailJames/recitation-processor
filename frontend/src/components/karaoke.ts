@@ -1,4 +1,4 @@
-import { AyahTimestamp, PreambleMeta } from '../types/quran.ts';
+import { AyahTimestamp, PreambleMeta, RecitationSegmentData } from '../types/quran.ts';
 
 export function toArabicNumerals(num: number): string {
   const arabicDigits = ['٠', '١', '٢', '٣', '٤', '٥', '٦', '٧', '٨', '٩'];
@@ -18,64 +18,61 @@ export function formatTime(seconds: number): string {
   return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}.${String(ms).padStart(3, '0').slice(0, 2)}`;
 }
 
-export function renderKaraokeAyahs(
-  container: HTMLElement,
-  ayahs: AyahTimestamp[],
-  preamble: PreambleMeta | null
-): void {
-  let html = '';
+function renderPreambleHtml(preamble: PreambleMeta | null): string {
+  if (!preamble || (!preamble.has_istiadha && !preamble.has_basmala)) return '';
 
-  // Render Preamble Banner (Isti'adha / Basmala)
-  if (preamble && (preamble.has_istiadha || preamble.has_basmala)) {
+  let html = `
+    <div class="preamble-card bg-amber-50 dark:bg-amber-950/20 border border-amber-200 dark:border-amber-500/30 rounded-2xl p-5 mb-5 relative shadow-sm dark:shadow-lg">
+      <div class="flex items-center justify-between border-b border-amber-200 dark:border-amber-500/20 pb-2.5 mb-3 text-xs">
+        <span class="flex items-center gap-2 text-amber-700 dark:text-amber-400 font-semibold uppercase tracking-wider">
+          <span>🛡️</span>
+          <span>Recitation Preamble</span>
+        </span>
+        <span class="text-amber-600/70 dark:text-amber-400/60 font-mono text-xs">Separated from Quranic text</span>
+      </div>
+      <div class="space-y-3 font-quran text-xl sm:text-2xl text-right text-amber-900 dark:text-amber-200/90" dir="rtl">
+  `;
+
+  if (preamble.has_istiadha && preamble.istiadha) {
+    const ist = preamble.istiadha;
     html += `
-      <div class="preamble-card bg-amber-50 dark:bg-amber-950/20 border border-amber-200 dark:border-amber-500/30 rounded-2xl p-5 mb-5 relative shadow-sm dark:shadow-lg">
-        <div class="flex items-center justify-between border-b border-amber-200 dark:border-amber-500/20 pb-2.5 mb-3 text-xs">
-          <span class="flex items-center gap-2 text-amber-700 dark:text-amber-400 font-semibold uppercase tracking-wider">
-            <span>🛡️</span>
-            <span>Recitation Preamble</span>
-          </span>
-          <span class="text-amber-600/70 dark:text-amber-400/60 font-mono text-xs">Separated from Quranic text</span>
+      <div class="flex items-center justify-between gap-4 py-1.5 border-b border-amber-200/60 dark:border-amber-500/10">
+        <div class="font-sans text-xs text-amber-700 dark:text-amber-400/80 font-mono flex items-center gap-2" dir="ltr">
+          <button class="px-2.5 py-1 rounded-lg bg-amber-500/15 dark:bg-amber-500/20 hover:bg-amber-500/25 dark:hover:bg-amber-500/30 text-amber-800 dark:text-amber-300 font-medium transition" onclick="window.seekToMs(${ist.start_ms})">▶ Play</button>
+          <span>${formatTime(ist.start_ms / 1000)} – ${formatTime(ist.end_ms / 1000)}</span>
         </div>
-        <div class="space-y-3 font-quran text-xl sm:text-2xl text-right text-amber-900 dark:text-amber-200/90" dir="rtl">
-    `;
-
-    if (preamble.has_istiadha && preamble.istiadha) {
-      const ist = preamble.istiadha;
-      html += `
-        <div class="flex items-center justify-between gap-4 py-1.5 border-b border-amber-200/60 dark:border-amber-500/10">
-          <div class="font-sans text-xs text-amber-700 dark:text-amber-400/80 font-mono flex items-center gap-2" dir="ltr">
-            <button class="px-2.5 py-1 rounded-lg bg-amber-500/15 dark:bg-amber-500/20 hover:bg-amber-500/25 dark:hover:bg-amber-500/30 text-amber-800 dark:text-amber-300 font-medium transition" onclick="window.seekToMs(${ist.start_ms})">▶ Play</button>
-            <span>${formatTime(ist.start_ms / 1000)} – ${formatTime(ist.end_ms / 1000)}</span>
-          </div>
-          <span class="text-amber-950 dark:text-amber-100 font-medium">${ist.text}</span>
-        </div>
-      `;
-    }
-
-    if (preamble.has_basmala && preamble.basmala) {
-      const bas = preamble.basmala;
-      html += `
-        <div class="flex items-center justify-between gap-4 py-1.5">
-          <div class="font-sans text-xs text-amber-700 dark:text-amber-400/80 font-mono flex items-center gap-2" dir="ltr">
-            <button class="px-2.5 py-1 rounded-lg bg-amber-500/15 dark:bg-amber-500/20 hover:bg-amber-500/25 dark:hover:bg-amber-500/30 text-amber-800 dark:text-amber-300 font-medium transition" onclick="window.seekToMs(${bas.start_ms})">▶ Play</button>
-            <span>${formatTime(bas.start_ms / 1000)} – ${formatTime(bas.end_ms / 1000)}</span>
-          </div>
-          <span class="text-amber-950 dark:text-amber-100 font-medium">${bas.text}</span>
-        </div>
-      `;
-    }
-
-    html += `
-        </div>
+        <span class="text-amber-950 dark:text-amber-100 font-medium">${ist.text}</span>
       </div>
     `;
   }
 
-  // Render Ayahs
+  if (preamble.has_basmala && preamble.basmala) {
+    const bas = preamble.basmala;
+    html += `
+      <div class="flex items-center justify-between gap-4 py-1.5">
+        <div class="font-sans text-xs text-amber-700 dark:text-amber-400/80 font-mono flex items-center gap-2" dir="ltr">
+          <button class="px-2.5 py-1 rounded-lg bg-amber-500/15 dark:bg-amber-500/20 hover:bg-amber-500/25 dark:hover:bg-amber-500/30 text-amber-800 dark:text-amber-300 font-medium transition" onclick="window.seekToMs(${bas.start_ms})">▶ Play</button>
+          <span>${formatTime(bas.start_ms / 1000)} – ${formatTime(bas.end_ms / 1000)}</span>
+        </div>
+        <span class="text-amber-950 dark:text-amber-100 font-medium">${bas.text}</span>
+      </div>
+    `;
+  }
+
+  html += `
+      </div>
+    </div>
+  `;
+  return html;
+}
+
+function renderAyahCardsHtml(ayahs: AyahTimestamp[], segId?: number): string {
+  let html = '';
   ayahs.forEach((ayah) => {
+    const cardId = segId !== undefined ? `ayah-card-${segId}-${ayah.ayah_number}` : `ayah-card-${ayah.ayah_number}`;
     html += `
       <div class="ayah-card bg-white dark:bg-slate-950/80 rounded-2xl p-6 relative group mb-4 border border-slate-200 dark:border-slate-800 shadow-sm"
-           id="ayah-card-${ayah.ayah_number}" 
+           id="${cardId}" 
            data-ayah="${ayah.ayah_number}" 
            data-start-ms="${ayah.start_ms}" 
            data-end-ms="${ayah.end_ms}">
@@ -85,7 +82,9 @@ export function renderKaraokeAyahs(
             <span class="w-7 h-7 rounded-lg bg-emerald-50 dark:bg-emerald-500/10 border border-emerald-200 dark:border-emerald-500/20 text-emerald-700 dark:text-emerald-400 font-bold flex items-center justify-center font-mono">
               ${ayah.ayah_number}
             </span>
-            <span class="text-slate-600 dark:text-slate-400 font-medium">Ayah ${ayah.ayah_number}</span>
+            <span class="text-slate-600 dark:text-slate-400 font-medium">
+              ${ayah.surah_name_en ? `${ayah.surah_name_en} • ` : ''}Ayah ${ayah.ayah_number}
+            </span>
           </div>
           
           <div class="flex items-center gap-3 font-mono text-slate-500 dark:text-slate-400">
@@ -102,9 +101,10 @@ export function renderKaraokeAyahs(
     `;
 
     ayah.words.forEach((word) => {
+      const wordId = segId !== undefined ? `word-${segId}-${ayah.ayah_number}-${word.word_index}` : `word-${ayah.ayah_number}-${word.word_index}`;
       html += `
         <span class="quran-word inline-block px-1.5 py-0.5 rounded cursor-pointer transition-all duration-150 hover:bg-emerald-500/20 hover:text-emerald-300" 
-              id="word-${ayah.ayah_number}-${word.word_index}"
+              id="${wordId}"
               data-ayah="${ayah.ayah_number}"
               data-word-index="${word.word_index}"
               data-start-ms="${word.start_ms}"
@@ -125,6 +125,56 @@ export function renderKaraokeAyahs(
       </div>
     `;
   });
+  return html;
+}
+
+export function renderKaraokeAyahs(
+  container: HTMLElement,
+  ayahs: AyahTimestamp[],
+  preamble: PreambleMeta | null,
+  segments?: RecitationSegmentData[]
+): void {
+  let html = '';
+
+  if (segments && segments.length > 0) {
+    // Multi-segment Salat Jama'ah rendering
+    segments.forEach((seg, sIdx) => {
+      html += `
+        <div class="salat-segment-group mb-8">
+          <div class="salat-segment-header sticky top-[138px] z-20 bg-slate-100/95 dark:bg-slate-900/95 backdrop-blur border border-slate-200 dark:border-slate-800 rounded-2xl p-4 mb-4 flex items-center justify-between shadow-sm">
+            <div class="flex items-center gap-3">
+              <div class="w-9 h-9 rounded-xl bg-emerald-500/15 dark:bg-emerald-500/20 text-emerald-600 dark:text-emerald-400 font-bold flex items-center justify-center text-base border border-emerald-500/20">
+                🕌
+              </div>
+              <div>
+                <div class="font-bold text-slate-900 dark:text-white text-sm flex items-center gap-2">
+                  <span>${seg.label || `Segment ${sIdx + 1}`}</span>
+                  <span class="text-[11px] font-mono font-normal text-emerald-700 dark:text-emerald-400 px-2 py-0.5 rounded bg-emerald-500/10">Surah ${seg.surah_number}</span>
+                </div>
+                <div class="text-xs text-slate-500 dark:text-slate-400 font-sans mt-0.5">
+                  ${seg.surah_name_en} (${seg.surah_name_ar}) • Ayahs ${seg.start_ayah} to ${seg.end_ayah}
+                </div>
+              </div>
+            </div>
+            <div class="flex items-center gap-2">
+              <button class="px-3 py-1.5 rounded-xl text-xs font-mono font-medium bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30 transition flex items-center gap-1.5 cursor-pointer" 
+                      onclick="window.seekToMs(${seg.start_ms})">
+                <span>▶ Play Segment</span>
+                <span class="text-[10px] text-slate-400">(${formatTime(seg.start_sec)} – ${formatTime(seg.end_sec)})</span>
+              </button>
+            </div>
+          </div>
+
+          ${renderPreambleHtml(seg.preamble)}
+          ${renderAyahCardsHtml(seg.ayahs, seg.segment_id)}
+        </div>
+      `;
+    });
+  } else {
+    // Single Surah rendering
+    html += renderPreambleHtml(preamble);
+    html += renderAyahCardsHtml(ayahs);
+  }
 
   container.innerHTML = html;
 }
@@ -201,7 +251,10 @@ export function setupKaraokeSync(
     // 2. Synchronize active Ayah card (guaranteeing strictly ONE active card)
     let activeAyahCard: HTMLElement | null = null;
     if (activeAyah) {
-      activeAyahCard = document.getElementById(`ayah-card-${activeAyah.ayah_number}`);
+      const cardId = activeAyah.segment_id !== undefined
+        ? `ayah-card-${activeAyah.segment_id}-${activeAyah.ayah_number}`
+        : `ayah-card-${activeAyah.ayah_number}`;
+      activeAyahCard = document.getElementById(cardId);
       if (activeAyahCard && activeAyahCard !== currentActiveAyahEl) {
         activeAyahCard.classList.add('ayah-active');
         activeAyahCard.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
@@ -220,7 +273,10 @@ export function setupKaraokeSync(
     if (activeAyah && activeAyah.words && activeAyah.words.length > 0) {
       for (const w of activeAyah.words) {
         if (curMs >= w.start_ms && curMs <= w.end_ms) {
-          activeWordEl = document.getElementById(`word-${activeAyah.ayah_number}-${w.word_index}`);
+          const wordId = activeAyah.segment_id !== undefined
+            ? `word-${activeAyah.segment_id}-${activeAyah.ayah_number}-${w.word_index}`
+            : `word-${activeAyah.ayah_number}-${w.word_index}`;
+          activeWordEl = document.getElementById(wordId);
           break;
         }
       }

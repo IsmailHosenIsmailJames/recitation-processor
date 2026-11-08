@@ -93,6 +93,25 @@ export interface AlignRequestPayload {
   model_choice?: string;
 }
 
+export interface RecitationSegmentConfig {
+  segment_id: number;
+  label: string;
+  surah_number: number;
+  start_ayah: number;
+  end_ayah: number;
+  start_sec: number;
+  end_sec: number;
+  has_istiadha: boolean;
+  has_basmala: boolean;
+}
+
+export interface MultiSegmentAlignRequestPayload {
+  job_id: string;
+  mode: 'salat_jammat';
+  segments: RecitationSegmentConfig[];
+  model_choice?: string;
+}
+
 export interface ProgressEventPayload {
   stage: string;
   percent: number;
@@ -101,10 +120,14 @@ export interface ProgressEventPayload {
   total_parts?: number;
   current_ayah?: number;
   total_ayahs?: number;
+  current_segment?: number;
+  total_segments?: number;
+  segment_label?: string;
 }
 
 export interface StudioState {
   jobId: string | null;
+  mode: 'single' | 'salat_jammat';
   surahNumber: number;
   startAyah: number;
   endAyah: number;
@@ -119,6 +142,7 @@ export interface StudioState {
   isVideo: boolean;
   videoUrl: string | null;
   splitPoints: number[];
+  salatSegments: RecitationSegmentConfig[];
   surahList: SurahMeta[];
   karaokeResult: AlignmentResult | null;
   recitationStartSec: number | null;

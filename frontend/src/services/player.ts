@@ -2,6 +2,7 @@ import WaveSurfer from 'wavesurfer.js';
 import RegionsPlugin, { type Region } from 'wavesurfer.js/dist/plugins/regions.js';
 import TimelinePlugin from 'wavesurfer.js/dist/plugins/timeline.js';
 import HoverPlugin from 'wavesurfer.js/dist/plugins/hover.js';
+import { RecitationSegmentConfig } from '../types/api.ts';
 
 export interface WaveSurferControllerOptions {
   container: HTMLElement;
@@ -10,9 +11,19 @@ export interface WaveSurferControllerOptions {
   onTimeUpdate: (currentTimeSec: number, totalDurationSec: number) => void;
   onReady: (durationSec: number) => void;
   onSplitPointsChange: (splits: number[]) => void;
+  onSalatSegmentsChange?: (segments: RecitationSegmentConfig[]) => void;
 }
 
 export type RegionsPluginInstance = ReturnType<typeof RegionsPlugin.create>;
+
+const SEGMENT_COLORS = [
+  'rgba(16, 185, 129, 0.28)', // Emerald
+  'rgba(6, 182, 212, 0.28)',  // Cyan
+  'rgba(168, 85, 247, 0.28)', // Purple
+  'rgba(245, 158, 11, 0.28)', // Amber
+  'rgba(236, 72, 153, 0.28)', // Pink
+  'rgba(59, 130, 246, 0.28)', // Blue
+];
 
 export class WaveSurferStudioController {
   private ws: WaveSurfer;
@@ -20,10 +31,14 @@ export class WaveSurferStudioController {
   private activeRegionIds: string[] = [];
   private splitPoints: number[] = [];
   private recitationStartSec: number | null = null;
+  private salatSegments: RecitationSegmentConfig[] = [];
+  private isSalatMode: boolean = false;
   private onSplitPointsChange: (splits: number[]) => void;
+  private onSalatSegmentsChange?: (segments: RecitationSegmentConfig[]) => void;
 
   constructor(options: WaveSurferControllerOptions) {
     this.onSplitPointsChange = options.onSplitPointsChange;
+    this.onSalatSegmentsChange = options.onSalatSegmentsChange;
 
     this.wsRegions = RegionsPlugin.create();
 
@@ -61,13 +76,27 @@ export class WaveSurferStudioController {
       options.onTimeUpdate(cur, this.ws.getDuration());
     });
 
-    // Handle dragged split markers
+    // Handle dragged split markers or resized Salat regions
     this.wsRegions.on('region-updated', (region: Region) => {
-      const idx = this.activeRegionIds.indexOf(region.id);
-      if (idx !== -1) {
-        this.splitPoints[idx] = Math.round(region.start * 100) / 100;
-        this.splitPoints.sort((a, b) => a - b);
-        this.onSplitPointsChange([...this.splitPoints]);
+      if (this.isSalatMode) {
+        // Handle Salat segment region update
+        const segId = parseInt(region.id.replace('salat-seg-', ''), 10);
+        const seg = this.salatSegments.find((s) => s.segment_id === segId);
+        if (seg) {
+          seg.start_sec = Math.round(region.start * 100) / 100;
+          seg.end_sec = Math.round(region.end * 100) / 100;
+          if (this.onSalatSegmentsChange) {
+            this.onSalatSegmentsChange([...this.salatSegments]);
+          }
+        }
+      } else {
+        // Handle split points
+        const idx = this.activeRegionIds.indexOf(region.id);
+        if (idx !== -1) {
+          this.splitPoints[idx] = Math.round(region.start * 100) / 100;
+          this.splitPoints.sort((a, b) => a - b);
+          this.onSplitPointsChange([...this.splitPoints]);
+        }
       }
     });
   }
@@ -187,6 +216,52 @@ export class WaveSurferStudioController {
         resize: false,
         color: 'rgba(16, 185, 129, 0.4)',
         content: `✂️ Split ${idx + 1}`
+      });
+      this.activeRegionIds.push(region.id);
+    });
+  }
+
+  public setSalatMode(enabled: boolean): void {
+    this.isSalatMode = enabled;
+    if (enabled) {
+      this.renderSalatRegions();
+    } else {
+      this.renderRegions();
+    }
+  }
+
+  public setSalatSegments(segments: RecitationSegmentConfig[]): void {
+    this.salatSegments = [...segments];
+    this.isSalatMode = true;
+    this.renderSalatRegions();
+  }
+
+  public playSegment(startSec: number, endSec: number): void {
+    this.ws.setTime(startSec);
+    this.ws.play();
+    const durMs = Math.max(100, (endSec - startSec) * 1000);
+    setTimeout(() => {
+      if (this.ws.isPlaying()) {
+        this.ws.pause();
+      }
+    }, durMs);
+  }
+
+  public renderSalatRegions(): void {
+    this.wsRegions.clearRegions();
+    this.activeRegionIds = [];
+
+    this.salatSegments.forEach((seg, idx) => {
+      const color = SEGMENT_COLORS[idx % SEGMENT_COLORS.length];
+      const durSec = Math.max(0, seg.end_sec - seg.start_sec).toFixed(1);
+      const region = this.wsRegions.addRegion({
+        id: `salat-seg-${seg.segment_id}`,
+        start: seg.start_sec,
+        end: seg.end_sec,
+        drag: true,
+        resize: true,
+        color: color,
+        content: `🕌 ${seg.label} (${durSec}s)`
       });
       this.activeRegionIds.push(region.id);
     });

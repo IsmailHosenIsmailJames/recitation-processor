@@ -13,6 +13,7 @@ import {
   uploadAudioFile,
   fetchSuggestedSplits,
   startAlignment,
+  startMultiAlignment,
   fetchAlignmentResult,
   subscribeToProgress
 } from './services/api.ts';
@@ -26,6 +27,16 @@ declare global {
     seekToMs: (ms: number) => void;
     previewSlice: (startSec: number, endSec: number) => void;
     removeSplit: (index: number) => void;
+    previewSalatSegment: (startSec: number, endSec: number) => void;
+    removeSalatSegment: (segId: number) => void;
+    setSegmentTimeFromScrubber: (segId: number, field: 'start' | 'end') => void;
+    updateSegmentLabel: (segId: number, val: string) => void;
+    updateSegmentSurah: (segId: number, val: number) => void;
+    updateSegmentStartAyah: (segId: number, val: number) => void;
+    updateSegmentEndAyah: (segId: number, val: number) => void;
+    updateSegmentStartTime: (segId: number, val: number) => void;
+    updateSegmentEndTime: (segId: number, val: number) => void;
+    updateSegmentPreambles: (segId: number, type: 'istiadha' | 'basmala', val: boolean) => void;
   }
 }
 
@@ -33,6 +44,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   // Application State
   const state: StudioState = {
     jobId: null,
+    mode: 'single',
     surahNumber: 1,
     startAyah: 1,
     endAyah: 7,
@@ -47,6 +59,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     isVideo: false,
     videoUrl: null,
     splitPoints: [],
+    salatSegments: [],
     surahList: [],
     karaokeResult: null,
     recitationStartSec: null
@@ -128,6 +141,15 @@ document.addEventListener('DOMContentLoaded', async () => {
   const hardwareAccText = document.getElementById('hardwareAccText') as HTMLElement | null;
   const step3ModelBadge = document.getElementById('step3ModelBadge') as HTMLElement | null;
 
+  // DOM Elements - Mode Switcher (Single Surah vs Salat Jama'ah)
+  const modeSingleBtn = document.getElementById('modeSingleBtn') as HTMLButtonElement | null;
+  const modeSalatBtn = document.getElementById('modeSalatBtn') as HTMLButtonElement | null;
+  const activeModeTitle = document.getElementById('activeModeTitle') as HTMLElement | null;
+  const activeModeDescription = document.getElementById('activeModeDescription') as HTMLElement | null;
+  const salatModeBanner = document.getElementById('salatModeBanner') as HTMLElement | null;
+  const singleSurahSelectorCard = document.getElementById('singleSurahSelectorCard') as HTMLElement | null;
+  const singleSurahOptionsContainer = document.getElementById('singleSurahOptionsContainer') as HTMLElement | null;
+
   // DOM Elements - Upload Form
   const uploadForm = document.getElementById('uploadForm') as HTMLFormElement;
   const audioFileInput = document.getElementById('audioFileInput') as HTMLInputElement;
@@ -144,8 +166,12 @@ document.addEventListener('DOMContentLoaded', async () => {
   const modalOptionA = document.getElementById('modalOptionA') as HTMLButtonElement;
   const modalOptionB = document.getElementById('modalOptionB') as HTMLButtonElement;
 
-  // Step 3 Splitter Elements
+  // Step 3 Splitter & Salat Elements
   const step3Section = document.getElementById('step3Section') as HTMLElement;
+  const step3Title = document.getElementById('step3Title') as HTMLElement | null;
+  const step3Subtitle = document.getElementById('step3Subtitle') as HTMLElement | null;
+  const singleSurahHeaderControls = document.getElementById('singleSurahHeaderControls') as HTMLElement | null;
+  const salatHeaderControls = document.getElementById('salatHeaderControls') as HTMLElement | null;
   const waveformContainer = document.getElementById('waveform') as HTMLElement;
   const waveTimelineContainer = document.getElementById('waveTimeline') as HTMLElement;
   const playPauseBtn = document.getElementById('playPauseBtn') as HTMLButtonElement;
@@ -162,12 +188,23 @@ document.addEventListener('DOMContentLoaded', async () => {
   const autoSuggestBtn = document.getElementById('autoSuggestBtn') as HTMLButtonElement;
   const resetSplitsBtn = document.getElementById('resetSplitsBtn') as HTMLButtonElement;
   const confirmAndAlignBtn = document.getElementById('confirmAndAlignBtn') as HTMLButtonElement;
+
+  // Single Surah Parts Schedule
+  const singleSurahPartsContainer = document.getElementById('singleSurahPartsContainer') as HTMLElement | null;
   const partsTableBody = document.getElementById('partsTableBody') as HTMLElement;
   const partsCount = document.getElementById('partsCount') as HTMLElement;
   const step3ScopeSummaryBadge = document.getElementById('step3ScopeSummaryBadge') as HTMLElement;
   const step3SurahText = document.getElementById('step3SurahText') as HTMLElement;
   const step3AyahRangeText = document.getElementById('step3AyahRangeText') as HTMLElement;
   const step3PreamblesText = document.getElementById('step3PreamblesText') as HTMLElement;
+
+  // Salat Jama'ah Segments Table & Controls
+  const salatSegmentsContainer = document.getElementById('salatSegmentsContainer') as HTMLElement | null;
+  const addFatihahPresetBtn = document.getElementById('addFatihahPresetBtn') as HTMLButtonElement | null;
+  const addSurahPresetBtn = document.getElementById('addSurahPresetBtn') as HTMLButtonElement | null;
+  const addSalatSegmentFromCurrentBtn = document.getElementById('addSalatSegmentFromCurrentBtn') as HTMLButtonElement | null;
+  const salatSegmentsCount = document.getElementById('salatSegmentsCount') as HTMLElement | null;
+  const salatSegmentsTableBody = document.getElementById('salatSegmentsTableBody') as HTMLElement | null;
 
   // Step 4 Progress Elements
   const step4ProgressSection = document.getElementById('step4ProgressSection') as HTMLElement;
@@ -219,6 +256,97 @@ document.addEventListener('DOMContentLoaded', async () => {
   window.removeSplit = (index: number) => {
     if (studioPlayer) {
       studioPlayer.removeSplitPoint(index);
+    }
+  };
+
+  window.previewSalatSegment = (startSec: number, endSec: number) => {
+    if (studioPlayer) {
+      studioPlayer.playSegment(startSec, endSec);
+    }
+  };
+
+  window.removeSalatSegment = (segId: number) => {
+    state.salatSegments = state.salatSegments.filter(s => s.segment_id !== segId);
+    if (studioPlayer) {
+      studioPlayer.setSalatSegments(state.salatSegments);
+    }
+    renderSalatSegmentsTable();
+  };
+
+  window.setSegmentTimeFromScrubber = (segId: number, field: 'start' | 'end') => {
+    if (!studioPlayer) return;
+    const curTime = Math.round(studioPlayer.getCurrentTime() * 100) / 100;
+    const seg = state.salatSegments.find(s => s.segment_id === segId);
+    if (seg) {
+      if (field === 'start') {
+        seg.start_sec = curTime;
+        if (seg.end_sec <= seg.start_sec) seg.end_sec = Math.round((seg.start_sec + 15) * 100) / 100;
+      } else {
+        seg.end_sec = curTime;
+        if (seg.start_sec >= seg.end_sec) seg.start_sec = Math.max(0, Math.round((seg.end_sec - 15) * 100) / 100);
+      }
+      studioPlayer.setSalatSegments(state.salatSegments);
+      renderSalatSegmentsTable();
+    }
+  };
+
+  window.updateSegmentLabel = (segId: number, val: string) => {
+    const s = state.salatSegments.find(x => x.segment_id === segId);
+    if (s) {
+      s.label = val;
+      studioPlayer?.setSalatSegments(state.salatSegments);
+    }
+  };
+
+  window.updateSegmentSurah = (segId: number, val: number) => {
+    const s = state.salatSegments.find(x => x.segment_id === segId);
+    if (s) {
+      s.surah_number = val;
+      const surahObj = state.surahList.find(x => x.number === val);
+      if (surahObj) {
+        s.start_ayah = 1;
+        s.end_ayah = surahObj.ayah_count;
+      }
+      studioPlayer?.setSalatSegments(state.salatSegments);
+      renderSalatSegmentsTable();
+    }
+  };
+
+  window.updateSegmentStartAyah = (segId: number, val: number) => {
+    const s = state.salatSegments.find(x => x.segment_id === segId);
+    if (s) {
+      s.start_ayah = Math.max(1, isNaN(val) ? 1 : val);
+    }
+  };
+
+  window.updateSegmentEndAyah = (segId: number, val: number) => {
+    const s = state.salatSegments.find(x => x.segment_id === segId);
+    if (s) {
+      s.end_ayah = Math.max(s.start_ayah, isNaN(val) ? s.start_ayah : val);
+    }
+  };
+
+  window.updateSegmentStartTime = (segId: number, val: number) => {
+    const s = state.salatSegments.find(x => x.segment_id === segId);
+    if (s) {
+      s.start_sec = Math.max(0, isNaN(val) ? 0 : val);
+      studioPlayer?.setSalatSegments(state.salatSegments);
+    }
+  };
+
+  window.updateSegmentEndTime = (segId: number, val: number) => {
+    const s = state.salatSegments.find(x => x.segment_id === segId);
+    if (s) {
+      s.end_sec = Math.max(s.start_sec + 0.5, isNaN(val) ? s.start_sec + 1 : val);
+      studioPlayer?.setSalatSegments(state.salatSegments);
+    }
+  };
+
+  window.updateSegmentPreambles = (segId: number, type: 'istiadha' | 'basmala', val: boolean) => {
+    const s = state.salatSegments.find(x => x.segment_id === segId);
+    if (s) {
+      if (type === 'istiadha') s.has_istiadha = val;
+      if (type === 'basmala') s.has_basmala = val;
     }
   };
 
@@ -725,6 +853,177 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
   });
 
+  // Recitation Mode Switcher
+  modeSingleBtn?.addEventListener('click', () => {
+    state.mode = 'single';
+    modeSingleBtn.className = 'px-3.5 py-1.5 rounded-lg font-bold text-slate-950 bg-emerald-400 transition flex items-center gap-1.5 shadow-sm';
+    modeSalatBtn?.setAttribute('class', 'px-3.5 py-1.5 rounded-lg font-medium text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white transition flex items-center gap-1.5');
+    if (activeModeTitle) activeModeTitle.textContent = '📿 Single Surah Continuous Recitation';
+    if (activeModeDescription) activeModeDescription.textContent = 'Align an entire Surah or selected Ayah range from one continuous recording.';
+    salatModeBanner?.classList.add('hidden');
+    singleSurahSelectorCard?.classList.remove('hidden');
+    singleSurahOptionsContainer?.classList.remove('hidden');
+    uploadBtnText.textContent = 'Normalize Audio & Inspect Duration →';
+  });
+
+  modeSalatBtn?.addEventListener('click', () => {
+    state.mode = 'salat_jammat';
+    modeSalatBtn.className = 'px-3.5 py-1.5 rounded-lg font-bold text-slate-950 bg-emerald-400 transition flex items-center gap-1.5 shadow-sm';
+    modeSingleBtn?.setAttribute('class', 'px-3.5 py-1.5 rounded-lg font-medium text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white transition flex items-center gap-1.5');
+    if (activeModeTitle) activeModeTitle.textContent = '🕌 Salat Jama\'ah (Mosque Prayer) Mode';
+    if (activeModeDescription) activeModeDescription.textContent = 'Define recitation segments on the interactive waveform (e.g. Surah Al-Fatihah, then second Surahs per Rak\'ah).';
+    salatModeBanner?.classList.remove('hidden');
+    singleSurahSelectorCard?.classList.add('hidden');
+    singleSurahOptionsContainer?.classList.add('hidden');
+    uploadBtnText.textContent = 'Extract/Normalize Audio & Open Salat Segment Studio →';
+  });
+
+  // Preset Buttons for Salat Jama'ah Segments
+  addFatihahPresetBtn?.addEventListener('click', () => {
+    const nextId = state.salatSegments.length > 0 ? Math.max(...state.salatSegments.map(s => s.segment_id)) + 1 : 1;
+    const curTime = studioPlayer ? Math.round(studioPlayer.getCurrentTime() * 100) / 100 : 0;
+    const dur = state.audioDurationSec || (studioPlayer ? studioPlayer.getDuration() : 60);
+    const rakahNum = state.salatSegments.filter(s => s.surah_number === 1).length + 1;
+
+    state.salatSegments.push({
+      segment_id: nextId,
+      label: `Rak'ah ${rakahNum}: Surah Al-Fatihah`,
+      surah_number: 1,
+      start_ayah: 1,
+      end_ayah: 7,
+      start_sec: curTime,
+      end_sec: Math.min(dur, Math.round((curTime + 45.0) * 10) / 10),
+      has_istiadha: rakahNum === 1,
+      has_basmala: true
+    });
+    studioPlayer?.setSalatSegments(state.salatSegments);
+    renderSalatSegmentsTable();
+  });
+
+  addSurahPresetBtn?.addEventListener('click', () => {
+    const nextId = state.salatSegments.length > 0 ? Math.max(...state.salatSegments.map(s => s.segment_id)) + 1 : 1;
+    const lastSeg = state.salatSegments[state.salatSegments.length - 1];
+    const curTime = lastSeg ? lastSeg.end_sec + 2.0 : (studioPlayer ? Math.round(studioPlayer.getCurrentTime() * 100) / 100 : 0);
+    const dur = state.audioDurationSec || (studioPlayer ? studioPlayer.getDuration() : 120);
+    const rakahNum = state.salatSegments.filter(s => s.surah_number === 1).length || 1;
+
+    state.salatSegments.push({
+      segment_id: nextId,
+      label: `Rak'ah ${rakahNum}: Second Surah`,
+      surah_number: 112,
+      start_ayah: 1,
+      end_ayah: 4,
+      start_sec: Math.min(dur - 5.0, Math.round(curTime * 10) / 10),
+      end_sec: Math.min(dur, Math.round((curTime + 30.0) * 10) / 10),
+      has_istiadha: false,
+      has_basmala: true
+    });
+    studioPlayer?.setSalatSegments(state.salatSegments);
+    renderSalatSegmentsTable();
+  });
+
+  addSalatSegmentFromCurrentBtn?.addEventListener('click', () => {
+    if (!studioPlayer) return;
+    const curTime = Math.round(studioPlayer.getCurrentTime() * 100) / 100;
+    const dur = studioPlayer.getDuration();
+    const nextId = state.salatSegments.length > 0 ? Math.max(...state.salatSegments.map(s => s.segment_id)) + 1 : 1;
+    state.salatSegments.push({
+      segment_id: nextId,
+      label: `Recitation Part ${nextId}`,
+      surah_number: 1,
+      start_ayah: 1,
+      end_ayah: 7,
+      start_sec: curTime,
+      end_sec: Math.min(dur, Math.round((curTime + 30.0) * 10) / 10),
+      has_istiadha: false,
+      has_basmala: true
+    });
+    studioPlayer.setSalatSegments(state.salatSegments);
+    renderSalatSegmentsTable();
+  });
+
+  function renderSalatSegmentsTable(): void {
+    if (!salatSegmentsTableBody) return;
+    if (salatSegmentsCount) {
+      salatSegmentsCount.textContent = `${state.salatSegments.length} Segment${state.salatSegments.length !== 1 ? 's' : ''}`;
+    }
+
+    if (state.salatSegments.length === 0) {
+      salatSegmentsTableBody.innerHTML = `
+        <tr>
+          <td colspan="7" class="p-6 text-center text-xs text-slate-400">
+            No recitation segments defined yet. Click <span class="font-bold text-emerald-400">+ Add Surah Al-Fatihah</span> above or set from timeline.
+          </td>
+        </tr>
+      `;
+      return;
+    }
+
+    let html = '';
+    state.salatSegments.forEach((seg) => {
+      const dur = Math.max(0, seg.end_sec - seg.start_sec);
+      const surahOptions = state.surahList.map(s => `
+        <option value="${s.number}" ${s.number === seg.surah_number ? 'selected' : ''}>
+          ${s.number}. ${s.name_en} (${s.ayah_count} Ayahs)
+        </option>
+      `).join('');
+
+      html += `
+        <tr class="hover:bg-slate-50 dark:hover:bg-slate-900/50 transition">
+          <td class="px-3 py-2.5">
+            <input type="text" value="${seg.label}" class="w-full bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded px-2 py-1 text-xs text-slate-800 dark:text-slate-200 font-sans" onchange="window.updateSegmentLabel(${seg.segment_id}, this.value)" placeholder="Segment name...">
+          </td>
+          <td class="px-3 py-2.5">
+            <select class="w-full bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded px-2 py-1 text-xs text-slate-800 dark:text-slate-200 font-sans" onchange="window.updateSegmentSurah(${seg.segment_id}, parseInt(this.value, 10))">
+              ${surahOptions}
+            </select>
+          </td>
+          <td class="px-3 py-2.5">
+            <div class="flex items-center gap-1 font-mono text-xs">
+              <input type="number" min="1" max="286" value="${seg.start_ayah}" class="w-12 bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded px-1.5 py-1 text-center" onchange="window.updateSegmentStartAyah(${seg.segment_id}, parseInt(this.value, 10))">
+              <span>–</span>
+              <input type="number" min="1" max="286" value="${seg.end_ayah}" class="w-12 bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded px-1.5 py-1 text-center" onchange="window.updateSegmentEndAyah(${seg.segment_id}, parseInt(this.value, 10))">
+            </div>
+          </td>
+          <td class="px-3 py-2.5">
+            <div class="flex items-center gap-1 font-mono text-xs">
+              <input type="number" step="0.1" min="0" value="${seg.start_sec}" class="w-16 bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded px-1.5 py-1 text-center" onchange="window.updateSegmentStartTime(${seg.segment_id}, parseFloat(this.value))">
+              <button class="px-1.5 py-1 text-[10px] rounded bg-slate-200 dark:bg-slate-800 hover:bg-emerald-500 hover:text-slate-950 transition cursor-pointer" title="Set start time to current player position" onclick="window.setSegmentTimeFromScrubber(${seg.segment_id}, 'start')">⏱️</button>
+            </div>
+          </td>
+          <td class="px-3 py-2.5">
+            <div class="flex items-center gap-1 font-mono text-xs">
+              <input type="number" step="0.1" min="0" value="${seg.end_sec}" class="w-16 bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded px-1.5 py-1 text-center" onchange="window.updateSegmentEndTime(${seg.segment_id}, parseFloat(this.value))">
+              <button class="px-1.5 py-1 text-[10px] rounded bg-slate-200 dark:bg-slate-800 hover:bg-emerald-500 hover:text-slate-950 transition cursor-pointer" title="Set end time to current player position" onclick="window.setSegmentTimeFromScrubber(${seg.segment_id}, 'end')">⏱️</button>
+            </div>
+          </td>
+          <td class="px-3 py-2.5 text-center">
+            <div class="inline-flex items-center gap-2 text-[11px] font-sans">
+              <label class="flex items-center gap-1 cursor-pointer" title="Isti'adha (A'udhu billah)">
+                <input type="checkbox" ${seg.has_istiadha ? 'checked' : ''} onchange="window.updateSegmentPreambles(${seg.segment_id}, 'istiadha', this.checked)" class="rounded text-emerald-500">
+                <span>Ist.</span>
+              </label>
+              <label class="flex items-center gap-1 cursor-pointer" title="Basmala (Bismillah)">
+                <input type="checkbox" ${seg.has_basmala ? 'checked' : ''} onchange="window.updateSegmentPreambles(${seg.segment_id}, 'basmala', this.checked)" class="rounded text-emerald-500">
+                <span>Bas.</span>
+              </label>
+            </div>
+          </td>
+          <td class="px-3 py-2.5 text-right space-x-1">
+            <button class="px-2 py-1 rounded text-xs bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 transition cursor-pointer" onclick="window.previewSalatSegment(${seg.start_sec}, ${seg.end_sec})" title="Preview this segment slice">
+              ▶ Play (${formatTime(dur)})
+            </button>
+            <button class="px-2 py-1 rounded text-xs bg-rose-50 dark:bg-rose-500/10 hover:bg-rose-100 dark:hover:bg-rose-500/20 text-rose-600 dark:text-rose-400 transition cursor-pointer" onclick="window.removeSalatSegment(${seg.segment_id})" title="Delete segment">
+              🗑️
+            </button>
+          </td>
+        </tr>
+      `;
+    });
+
+    salatSegmentsTableBody.innerHTML = html;
+  }
+
   function isVideoFileName(filename: string): boolean {
     const ext = filename.slice(filename.lastIndexOf('.')).toLowerCase();
     return ['.mp4', '.mkv', '.webm', '.mov', '.avi', '.m4v', '.3gp', '.flv', '.ts', '.wmv'].includes(ext);
@@ -776,16 +1075,48 @@ document.addEventListener('DOMContentLoaded', async () => {
       // Update Step 3 Summary badge
       updateStep3Summary();
 
-      // Show Step 2 Modal
-      modalDurationText.textContent = state.audioDurationFormatted;
-      splitPromptModal.classList.remove('hidden');
+      if (state.mode === 'salat_jammat') {
+        // In Salat Jama'ah mode: Initialize default segments and proceed directly to Step 3 timeline
+        if (state.salatSegments.length === 0) {
+          const mid = Math.min(45.0, Math.round(data.duration_sec * 0.4 * 10) / 10);
+          state.salatSegments = [
+            {
+              segment_id: 1,
+              label: "Rak'ah 1: Surah Al-Fatihah",
+              surah_number: 1,
+              start_ayah: 1,
+              end_ayah: 7,
+              start_sec: 0.0,
+              end_sec: mid,
+              has_istiadha: true,
+              has_basmala: true
+            },
+            {
+              segment_id: 2,
+              label: "Rak'ah 1: Second Surah",
+              surah_number: 112,
+              start_ayah: 1,
+              end_ayah: 4,
+              start_sec: Math.min(data.duration_sec - 1.0, mid + 2.0),
+              end_sec: Math.round(data.duration_sec * 10) / 10,
+              has_istiadha: false,
+              has_basmala: true
+            }
+          ];
+        }
+        initWaveSurferStudio();
+      } else {
+        // Show Step 2 Modal
+        modalDurationText.textContent = state.audioDurationFormatted;
+        splitPromptModal.classList.remove('hidden');
+      }
     } catch (err: any) {
       console.error(err);
       alert('Upload error: ' + err.message);
     } finally {
       uploadBtn.disabled = false;
       uploadBtnSpinner.classList.add('hidden');
-      uploadBtnText.textContent = 'Normalize Audio & Inspect Duration →';
+      uploadBtnText.textContent = state.mode === 'salat_jammat' ? 'Extract/Normalize Audio & Open Salat Segment Studio →' : 'Normalize Audio & Inspect Duration →';
     }
   });
 
@@ -810,6 +1141,25 @@ document.addEventListener('DOMContentLoaded', async () => {
       studioPlayer.destroy();
     }
 
+    if (state.mode === 'salat_jammat') {
+      if (step3Title) step3Title.textContent = "🕌 Salat Jama'ah Recitation Timeline & Segments";
+      if (step3Subtitle) step3Subtitle.textContent = "Position each recitation part of the prayer on the timeline. Drag colored blocks on waveform or edit the table.";
+      singleSurahHeaderControls?.classList.add('hidden');
+      salatHeaderControls?.classList.remove('hidden');
+      singleSurahPartsContainer?.classList.add('hidden');
+      salatSegmentsContainer?.classList.remove('hidden');
+      resetSplitsBtn?.classList.add('hidden');
+      step3ScopeSummaryBadge?.classList.add('hidden');
+    } else {
+      if (step3Title) step3Title.textContent = "Interactive Waveform Splitter Timeline";
+      if (step3Subtitle) step3Subtitle.textContent = "Listen to the recitation, find natural waqf/breath pauses, and slice the audio into parts.";
+      singleSurahHeaderControls?.classList.remove('hidden');
+      salatHeaderControls?.classList.add('hidden');
+      singleSurahPartsContainer?.classList.remove('hidden');
+      salatSegmentsContainer?.classList.add('hidden');
+      resetSplitsBtn?.classList.remove('hidden');
+    }
+
     studioPlayer = new WaveSurferStudioController({
       container: waveformContainer,
       timelineContainer: waveTimelineContainer,
@@ -821,13 +1171,27 @@ document.addEventListener('DOMContentLoaded', async () => {
       onReady: (dur) => {
         state.audioDurationSec = dur;
         totalTimeDisplay.textContent = formatTime(dur);
-        updatePartsTable();
+        if (state.mode === 'salat_jammat') {
+          studioPlayer?.setSalatSegments(state.salatSegments);
+          renderSalatSegmentsTable();
+        } else {
+          updatePartsTable();
+        }
       },
       onSplitPointsChange: (splits) => {
         state.splitPoints = splits;
         updatePartsTable();
+      },
+      onSalatSegmentsChange: (segs) => {
+        state.salatSegments = segs;
+        renderSalatSegmentsTable();
       }
     });
+
+    if (state.mode === 'salat_jammat') {
+      studioPlayer.setSalatSegments(state.salatSegments);
+      renderSalatSegmentsTable();
+    }
 
     window.addEventListener('keydown', handleTimelineKeys);
   }
@@ -976,17 +1340,30 @@ document.addEventListener('DOMContentLoaded', async () => {
     step4ProgressSection.scrollIntoView({ behavior: 'smooth' });
 
     try {
-      await startAlignment({
-        job_id: state.jobId!,
-        surah_number: state.surahNumber,
-        start_ayah: state.startAyah,
-        end_ayah: state.isPartial ? state.endAyah : null,
-        has_istiadha: state.hasIstiadha,
-        has_basmala: state.hasBasmala,
-        split_points: state.splitPoints,
-        recitation_start_sec: state.recitationStartSec,
-        model_choice: state.modelChoice
-      });
+      if (state.mode === 'salat_jammat') {
+        if (state.salatSegments.length === 0) {
+          alert('Please add at least one recitation segment for the prayer.');
+          return;
+        }
+        await startMultiAlignment({
+          job_id: state.jobId!,
+          mode: 'salat_jammat',
+          segments: state.salatSegments,
+          model_choice: state.modelChoice
+        });
+      } else {
+        await startAlignment({
+          job_id: state.jobId!,
+          surah_number: state.surahNumber,
+          start_ayah: state.startAyah,
+          end_ayah: state.isPartial ? state.endAyah : null,
+          has_istiadha: state.hasIstiadha,
+          has_basmala: state.hasBasmala,
+          split_points: state.splitPoints,
+          recitation_start_sec: state.recitationStartSec,
+          model_choice: state.modelChoice
+        });
+      }
 
       connectProgressSSE();
     } catch (err: any) {
@@ -1071,10 +1448,16 @@ document.addEventListener('DOMContentLoaded', async () => {
       step4VerifySection.scrollIntoView({ behavior: 'smooth' });
 
       downloadJsonBtn.href = `/api/export/${state.jobId}`;
-      downloadJsonBtn.download = `surah_${result.surah_number}_timestamps.json`;
+      if (result.mode === 'salat_jammat' || (result.segments && result.segments.length > 0)) {
+        downloadJsonBtn.download = `salat_jammat_${state.jobId?.slice(0, 8)}_timestamps.json`;
+      } else {
+        downloadJsonBtn.download = `surah_${result.surah_number}_timestamps.json`;
+      }
       jsonPreviewText.textContent = JSON.stringify(result, null, 2);
 
-      if (result.is_partial && result.start_ayah && result.end_ayah) {
+      if (result.mode === 'salat_jammat' || (result.segments && result.segments.length > 0)) {
+        karaokeSurahTitle.textContent = `🕌 Salat Jama'ah Recitation (${result.segments?.length || 0} Segments)`;
+      } else if (result.is_partial && result.start_ayah && result.end_ayah) {
         karaokeSurahTitle.textContent = `${result.surah_number}. ${result.surah_name_en} (${result.surah_name_ar}) — Ayahs ${result.start_ayah} to ${result.end_ayah}`;
       } else {
         karaokeSurahTitle.textContent = `${result.surah_number}. ${result.surah_name_en} (${result.surah_name_ar})`;
@@ -1100,8 +1483,9 @@ document.addEventListener('DOMContentLoaded', async () => {
 
       karaokeTotalTime.textContent = formatTime(result.total_duration_ms / 1000);
 
-      renderKaraokeAyahs(karaokeAyahsContainer, result.ayahs, result.preamble);
-      setupKaraokeSync(activeMedia, karaokePlayBtn, karaokeCurrentTime, karaokeSeekSlider, result.ayahs, karaokeAyahsContainer);
+      const activeAyahs = (result.all_ayahs && result.all_ayahs.length > 0) ? result.all_ayahs : (result.ayahs || []);
+      renderKaraokeAyahs(karaokeAyahsContainer, activeAyahs, result.preamble || null, result.segments);
+      setupKaraokeSync(activeMedia, karaokePlayBtn, karaokeCurrentTime, karaokeSeekSlider, activeAyahs, karaokeAyahsContainer);
     } catch (err: any) {
       console.error(err);
       alert('Error loading alignment result: ' + err.message);

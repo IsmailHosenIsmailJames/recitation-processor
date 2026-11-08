@@ -123,11 +123,41 @@
         </div>
       </div>
 
+      <!-- Mode Switcher: Single Surah vs Salat Jama'ah -->
+      <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-4 rounded-xl bg-slate-50 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800 mb-6">
+        <div>
+          <span class="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">Recitation Workflow</span>
+          <div class="text-sm font-bold text-slate-900 dark:text-white mt-0.5" id="activeModeTitle">📿 Single Surah Continuous Recitation</div>
+          <p class="text-xs text-slate-500 dark:text-slate-400 mt-0.5" id="activeModeDescription">Align an entire Surah or selected Ayah range from one continuous recording.</p>
+        </div>
+        <div class="inline-flex rounded-xl p-1 bg-slate-200/80 dark:bg-slate-900 border border-slate-300 dark:border-slate-800 text-xs shadow-inner">
+          <button type="button" id="modeSingleBtn" class="px-3.5 py-1.5 rounded-lg font-bold text-slate-950 bg-emerald-400 transition flex items-center gap-1.5 shadow-sm">
+            <span>📿</span>
+            <span>Single Surah</span>
+          </button>
+          <button type="button" id="modeSalatBtn" class="px-3.5 py-1.5 rounded-lg font-medium text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white transition flex items-center gap-1.5">
+            <span>🕌</span>
+            <span>Salat Jama'ah (Mosque)</span>
+          </button>
+        </div>
+      </div>
+
+      <!-- Salat Mode Explainer Banner (Visible only in Salat mode) -->
+      <div id="salatModeBanner" class="hidden p-4 rounded-xl bg-emerald-500/10 border border-emerald-500/20 text-emerald-800 dark:text-emerald-300 text-xs flex items-start gap-3 mb-6">
+        <span class="text-xl">🕌</span>
+        <div>
+          <div class="font-bold text-sm text-emerald-700 dark:text-emerald-300">Salat Jama'ah / Multi-Surah Recitation Mode Active</div>
+          <div class="text-slate-600 dark:text-slate-300 mt-1 leading-relaxed">
+            Upload your complete prayer recording (Fajr, Maghrib, Isha, Taraweeh, Tahajjud, etc.). In Step 2, you will define recitation segments on the interactive waveform (e.g. <strong>Surah Al-Fatihah</strong> first, followed by the <strong>second Surah</strong> or passage per Rak'ah).
+          </div>
+        </div>
+      </div>
+
       <form id="uploadForm" class="space-y-6">
         <div class="grid grid-cols-1 md:grid-cols-2 gap-6">
           
-          <!-- Surah Selector with Search -->
-          <div class="space-y-3">
+          <!-- Surah Selector with Search (For Single Surah Mode) -->
+          <div id="singleSurahSelectorCard" class="space-y-3">
             <label class="block text-sm font-medium text-slate-700 dark:text-slate-300">
               Select Surah (1–114)
             </label>
@@ -191,8 +221,8 @@
 
         </div>
 
-        <!-- Ayah Range (Partial Recitation) & Preambles Section -->
-        <div class="border-t border-slate-200 dark:border-slate-800 pt-5 grid grid-cols-1 md:grid-cols-2 gap-6">
+        <!-- Ayah Range (Partial Recitation) & Preambles Section (Single Surah Mode) -->
+        <div id="singleSurahOptionsContainer" class="border-t border-slate-200 dark:border-slate-800 pt-5 grid grid-cols-1 md:grid-cols-2 gap-6">
           
           <!-- Partial Recitation / Ayah Range -->
           <div class="bg-slate-50/70 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800 rounded-xl p-4 space-y-3">
@@ -476,11 +506,12 @@
       <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-slate-200 dark:border-slate-800 pb-5">
         <div>
           <span class="text-xs font-semibold uppercase tracking-wider text-emerald-600 dark:text-emerald-400">Step 3 of 4</span>
-          <h2 class="text-2xl font-bold text-slate-900 dark:text-white mt-1">Interactive Waveform Splitter Timeline</h2>
-          <p class="text-sm text-slate-500 dark:text-slate-400 mt-1">Listen to the recitation, find natural waqf/breath pauses, and slice the audio into parts.</p>
+          <h2 class="text-2xl font-bold text-slate-900 dark:text-white mt-1" id="step3Title">Interactive Waveform Splitter Timeline</h2>
+          <p class="text-sm text-slate-500 dark:text-slate-400 mt-1" id="step3Subtitle">Listen to the recitation, find natural waqf/breath pauses, and slice the audio into parts.</p>
         </div>
 
-        <div class="flex items-center gap-3">
+        <!-- Single Surah Header Controls -->
+        <div id="singleSurahHeaderControls" class="flex items-center gap-3">
           <button id="setRecitationStartBtn" class="inline-flex items-center gap-2 px-3 py-2.5 rounded-xl text-xs font-medium bg-amber-500/10 hover:bg-amber-500/20 text-amber-700 dark:text-amber-300 border border-amber-500/30 transition-all" title="Mark where recitation begins (to skip Isti'adha or intro)">
             <span>📍</span>
             <span id="recitationStartBtnText">Recitation Start (Key: 'R')</span>
@@ -492,6 +523,14 @@
           <button id="addSplitBtn" class="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-semibold bg-emerald-500 hover:bg-emerald-400 text-slate-950 shadow-md shadow-emerald-500/20 active:scale-95 transition-all">
             <span>✂️</span>
             <span>Add Split Point (Key: 'S')</span>
+          </button>
+        </div>
+
+        <!-- Salat Jama'ah Header Controls -->
+        <div id="salatHeaderControls" class="hidden flex items-center gap-3">
+          <button type="button" id="addSalatSegmentFromCurrentBtn" class="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-semibold bg-emerald-500 hover:bg-emerald-400 text-slate-950 shadow-md shadow-emerald-500/20 active:scale-95 transition-all cursor-pointer">
+            <span>➕</span>
+            <span>Add Segment at Current Time</span>
           </button>
         </div>
       </div>
@@ -546,8 +585,8 @@
         </div>
       </div>
 
-      <!-- Live Parts Table -->
-      <div class="space-y-3">
+      <!-- Live Parts Table (Single Surah Mode) -->
+      <div id="singleSurahPartsContainer" class="space-y-3">
         <div class="flex items-center justify-between">
           <h3 class="text-sm font-semibold uppercase tracking-wider text-slate-700 dark:text-slate-300">
             Parts Schedule (<span id="partsCount">1 Part</span>)
@@ -570,6 +609,50 @@
             </thead>
             <tbody id="partsTableBody" class="divide-y divide-slate-100 dark:divide-slate-800 font-mono text-slate-700 dark:text-slate-300">
               <!-- Dynamically populated -->
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- Salat Jama'ah Recitation Segments Table (Salat Mode) -->
+      <div id="salatSegmentsContainer" class="hidden space-y-4">
+        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-emerald-50/50 dark:bg-emerald-950/20 border border-emerald-500/20 rounded-xl p-4">
+          <div>
+            <h3 class="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
+              <span>🕌</span>
+              <span>Salat Recitation Segments (<span id="salatSegmentsCount">0 Segments</span>)</span>
+            </h3>
+            <p class="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+              Specify each recitation part of the prayer (e.g. Surah Al-Fatihah, then second Surah). Drag colored blocks on waveform or edit below.
+            </p>
+          </div>
+
+          <!-- Quick Segment Add Buttons -->
+          <div class="flex flex-wrap items-center gap-2">
+            <button type="button" id="addFatihahPresetBtn" class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-emerald-500 hover:bg-emerald-400 text-slate-950 transition flex items-center gap-1.5 shadow-sm cursor-pointer">
+              <span>+ Add Surah Al-Fatihah</span>
+            </button>
+            <button type="button" id="addSurahPresetBtn" class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-200 dark:bg-slate-800 hover:bg-slate-300 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 border border-slate-300 dark:border-slate-700 transition flex items-center gap-1.5 cursor-pointer">
+              <span>+ Add Second Surah</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 shadow-sm">
+          <table class="w-full text-left text-xs">
+            <thead class="bg-slate-50 dark:bg-slate-900 text-slate-500 dark:text-slate-400 uppercase tracking-wider border-b border-slate-200 dark:border-slate-800 font-semibold">
+              <tr>
+                <th class="px-3 py-3 w-40">Segment Label</th>
+                <th class="px-3 py-3 w-48">Surah</th>
+                <th class="px-3 py-3 w-40">Ayah Range</th>
+                <th class="px-3 py-3 w-36">Start Time</th>
+                <th class="px-3 py-3 w-36">End Time</th>
+                <th class="px-3 py-3 w-32 text-center">Preambles</th>
+                <th class="px-3 py-3 text-right">Actions</th>
+              </tr>
+            </thead>
+            <tbody id="salatSegmentsTableBody" class="divide-y divide-slate-100 dark:divide-slate-800 font-mono text-slate-700 dark:text-slate-300">
+              <!-- Dynamically populated rows -->
             </tbody>
           </table>
         </div>
