@@ -127,6 +127,7 @@ export interface ProgressEventPayload {
 
 export interface StudioState {
   jobId: string | null;
+  filename?: string | null;
   mode: 'single' | 'salat_jammat';
   surahNumber: number;
   startAyah: number;
@@ -135,6 +136,7 @@ export interface StudioState {
   hasIstiadha: boolean;
   hasBasmala: boolean;
   modelChoice: string;
+  cpuThreads?: number;
   modelsCatalog: ModelInfo[];
   audioDurationSec: number;
   audioDurationFormatted: string;
@@ -146,4 +148,29 @@ export interface StudioState {
   surahList: SurahMeta[];
   karaokeResult: AlignmentResult | null;
   recitationStartSec: number | null;
+  currentStep?: 'step1' | 'step3' | 'step4';
+}
+
+export interface SavedStudioSession {
+  mode: 'single' | 'salat_jammat';
+  surahNumber: number;
+  startAyah: number;
+  endAyah: number;
+  isPartial: boolean;
+  hasIstiadha: boolean;
+  hasBasmala: boolean;
+  modelChoice: string;
+  cpuThreads?: number;
+  jobId: string | null;
+  filename?: string | null;
+  isVideo: boolean;
+  videoUrl: string | null;
+  audioUrl: string | null;
+  audioDurationSec: number;
+  audioDurationFormatted: string;
+  splitPoints: number[];
+  salatSegments: RecitationSegmentConfig[];
+  currentStep: 'step1' | 'step3' | 'step4';
+  karaokeResult: AlignmentResult | null;
+  lastUpdated: number;
 }

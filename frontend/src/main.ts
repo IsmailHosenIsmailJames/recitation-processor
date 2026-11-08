@@ -4,7 +4,7 @@
  */
 
 import { SurahMeta, AlignmentResult } from './types/quran.ts';
-import { StudioState, HardwareInfo, ModelsResponse } from './types/api.ts';
+import { StudioState, HardwareInfo, ModelsResponse, SavedStudioSession } from './types/api.ts';
 import {
   fetchHardware,
   updateHardwareConfig,
@@ -15,7 +15,9 @@ import {
   startAlignment,
   startMultiAlignment,
   fetchAlignmentResult,
-  subscribeToProgress
+  subscribeToProgress,
+  fetchJobInfo,
+  saveJobClientState
 } from './services/api.ts';
 import { WaveSurferStudioController } from './services/player.ts';
 import { formatTime, renderKaraokeAyahs, setupKaraokeSync } from './components/karaoke.ts';
@@ -44,6 +46,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   // Application State
   const state: StudioState = {
     jobId: null,
+    filename: null,
     mode: 'single',
     surahNumber: 1,
     startAyah: 1,
@@ -52,6 +55,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     hasIstiadha: true,
     hasBasmala: true,
     modelChoice: 'tarteel-large-v3',
+    cpuThreads: undefined,
     modelsCatalog: [],
     audioDurationSec: 0,
     audioDurationFormatted: '00:00:00',
@@ -62,8 +66,76 @@ document.addEventListener('DOMContentLoaded', async () => {
     salatSegments: [],
     surahList: [],
     karaokeResult: null,
-    recitationStartSec: null
+    recitationStartSec: null,
+    currentStep: 'step1'
   };
+
+  const STORAGE_KEY = 'recitation_processor_studio_state_v2';
+  let saveDebounceTimer: any = null;
+
+  function saveStudioSession(stepOverride?: 'step1' | 'step3' | 'step4'): void {
+    if (stepOverride) {
+      state.currentStep = stepOverride;
+    }
+    const session: SavedStudioSession = {
+      mode: state.mode,
+      surahNumber: state.surahNumber,
+      startAyah: state.startAyah,
+      endAyah: state.endAyah,
+      isPartial: state.isPartial,
+      hasIstiadha: state.hasIstiadha,
+      hasBasmala: state.hasBasmala,
+      modelChoice: state.modelChoice,
+      cpuThreads: state.cpuThreads,
+      jobId: state.jobId,
+      filename: state.filename || null,
+      isVideo: state.isVideo,
+      videoUrl: state.videoUrl,
+      audioUrl: state.audioUrl,
+      audioDurationSec: state.audioDurationSec,
+      audioDurationFormatted: state.audioDurationFormatted,
+      splitPoints: state.splitPoints,
+      salatSegments: state.salatSegments,
+      currentStep: state.currentStep || 'step1',
+      karaokeResult: state.karaokeResult,
+      lastUpdated: Date.now()
+    };
+
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(session));
+    } catch (e) {
+      console.warn('LocalStorage save failed:', e);
+    }
+
+    // Sync state with server if job exists
+    if (state.jobId) {
+      clearTimeout(saveDebounceTimer);
+      saveDebounceTimer = setTimeout(() => {
+        saveJobClientState(state.jobId!, {
+          mode: state.mode,
+          split_points: state.splitPoints,
+          salat_segments: state.salatSegments,
+          surah_number: state.surahNumber,
+          start_ayah: state.startAyah,
+          end_ayah: state.endAyah,
+          has_istiadha: state.hasIstiadha,
+          has_basmala: state.hasBasmala,
+          model_choice: state.modelChoice
+        });
+      }, 400);
+    }
+  }
+
+  function resetStudio(promptUser = true): void {
+    if (promptUser) {
+      const ok = confirm('Reset Studio? This will clear all uploaded media, timeline markers, and current session settings.');
+      if (!ok) return;
+    }
+    try {
+      localStorage.removeItem(STORAGE_KEY);
+    } catch (_) {}
+    window.location.reload();
+  }
 
   let studioPlayer: WaveSurferStudioController | null = null;
   let progressEventSource: EventSource | null = null;
@@ -236,6 +308,36 @@ document.addEventListener('DOMContentLoaded', async () => {
   const jsonPreviewText = document.getElementById('jsonPreviewText') as HTMLElement;
   const copyJsonBtn = document.getElementById('copyJsonBtn') as HTMLButtonElement;
 
+  // Step 1 Section
+  const step1Section = document.getElementById('step1Section') as HTMLElement;
+
+  // Reset & Restored Session Elements
+  const resetStudioBtn = document.getElementById('resetStudioBtn') as HTMLButtonElement | null;
+  const step3ResetBtn = document.getElementById('step3ResetBtn') as HTMLButtonElement | null;
+  const step4ResetBtn = document.getElementById('step4ResetBtn') as HTMLButtonElement | null;
+  const restoredSessionBanner = document.getElementById('restoredSessionBanner') as HTMLElement | null;
+  const restoredSessionTitle = document.getElementById('restoredSessionTitle') as HTMLElement | null;
+  const restoredSessionDesc = document.getElementById('restoredSessionDesc') as HTMLElement | null;
+  const resumeSessionBtn = document.getElementById('resumeSessionBtn') as HTMLButtonElement | null;
+  const clearRestoredSessionBtn = document.getElementById('clearRestoredSessionBtn') as HTMLButtonElement | null;
+
+  resetStudioBtn?.addEventListener('click', () => resetStudio(true));
+  step3ResetBtn?.addEventListener('click', () => resetStudio(true));
+  step4ResetBtn?.addEventListener('click', () => resetStudio(true));
+  clearRestoredSessionBtn?.addEventListener('click', () => resetStudio(true));
+
+  resumeSessionBtn?.addEventListener('click', () => {
+    if (state.currentStep === 'step4' && state.karaokeResult) {
+      step1Section.classList.add('hidden');
+      step3Section.classList.add('hidden');
+      step4VerifySection.classList.remove('hidden');
+      step4VerifySection.scrollIntoView({ behavior: 'smooth' });
+    } else if (state.audioUrl) {
+      step1Section.classList.add('hidden');
+      initWaveSurferStudio();
+    }
+  });
+
   // Window global handlers for inline onclicks
   window.seekToMs = (ms: number) => {
     const activeMedia: HTMLMediaElement = (state.isVideo && karaokeVideo && state.videoUrl) ? karaokeVideo : karaokeAudio;
@@ -256,6 +358,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   window.removeSplit = (index: number) => {
     if (studioPlayer) {
       studioPlayer.removeSplitPoint(index);
+      saveStudioSession();
     }
   };
 
@@ -271,6 +374,7 @@ document.addEventListener('DOMContentLoaded', async () => {
       studioPlayer.setSalatSegments(state.salatSegments);
     }
     renderSalatSegmentsTable();
+    saveStudioSession();
   };
 
   window.setSegmentTimeFromScrubber = (segId: number, field: 'start' | 'end') => {
@@ -287,6 +391,7 @@ document.addEventListener('DOMContentLoaded', async () => {
       }
       studioPlayer.setSalatSegments(state.salatSegments);
       renderSalatSegmentsTable();
+      saveStudioSession();
     }
   };
 
@@ -295,6 +400,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     if (s) {
       s.label = val;
       studioPlayer?.setSalatSegments(state.salatSegments);
+      saveStudioSession();
     }
   };
 
@@ -309,6 +415,7 @@ document.addEventListener('DOMContentLoaded', async () => {
       }
       studioPlayer?.setSalatSegments(state.salatSegments);
       renderSalatSegmentsTable();
+      saveStudioSession();
     }
   };
 
@@ -316,6 +423,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     const s = state.salatSegments.find(x => x.segment_id === segId);
     if (s) {
       s.start_ayah = Math.max(1, isNaN(val) ? 1 : val);
+      saveStudioSession();
     }
   };
 
@@ -323,6 +431,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     const s = state.salatSegments.find(x => x.segment_id === segId);
     if (s) {
       s.end_ayah = Math.max(s.start_ayah, isNaN(val) ? s.start_ayah : val);
+      saveStudioSession();
     }
   };
 
@@ -331,6 +440,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     if (s) {
       s.start_sec = Math.max(0, isNaN(val) ? 0 : val);
       studioPlayer?.setSalatSegments(state.salatSegments);
+      saveStudioSession();
     }
   };
 
@@ -339,6 +449,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     if (s) {
       s.end_sec = Math.max(s.start_sec + 0.5, isNaN(val) ? s.start_sec + 1 : val);
       studioPlayer?.setSalatSegments(state.salatSegments);
+      saveStudioSession();
     }
   };
 
@@ -347,6 +458,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     if (s) {
       if (type === 'istiadha') s.has_istiadha = val;
       if (type === 'basmala') s.has_basmala = val;
+      saveStudioSession();
     }
   };
 
@@ -403,11 +515,13 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
   }
 
-  async function applyCpuAllocation(threads: number): Promise<void> {
+  async function applyCpuAllocation(threads: number, save = true): Promise<void> {
     try {
       const updated = await updateHardwareConfig(threads);
       currentHardware = updated;
+      state.cpuThreads = threads;
       renderHardwareUI(updated);
+      if (save) saveStudioSession();
       if (cpuApplyStatus) {
         cpuApplyStatus.classList.remove('hidden');
         setTimeout(() => cpuApplyStatus.classList.add('hidden'), 2500);
@@ -492,14 +606,14 @@ document.addEventListener('DOMContentLoaded', async () => {
       optionsHtml += `<option value="${s.number}">${s.number}. ${s.name_en} — ${s.name_ar} (${s.ayah_count} Ayahs)</option>`;
     });
     surahSelect.innerHTML = optionsHtml;
-    selectSurah(1);
+    selectSurah(1, false, 1, 7, false);
   } catch (err) {
     console.error('Failed to fetch surahs:', err);
     surahSelect.innerHTML = `<option value="1">1. Al-Faatiha — الفاتحة (7 Ayahs)</option>`;
-    selectSurah(1);
+    selectSurah(1, false, 1, 7, false);
   }
 
-  function selectSurah(surahNum: number): void {
+  function selectSurah(surahNum: number, isPartial?: boolean, startAyah?: number, endAyah?: number, save = true): void {
     const s = state.surahList.find((item) => item.number === surahNum) || {
       number: 1,
       name_en: 'Al-Faatiha',
@@ -516,6 +630,22 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     startAyahInput.max = String(s.ayah_count);
     endAyahInput.max = String(s.ayah_count);
+
+    if (isPartial !== undefined) {
+      state.isPartial = isPartial;
+      if (isPartial) {
+        scopePartialBtn.className = 'px-2.5 py-1 rounded-md font-medium text-slate-950 bg-emerald-400 transition';
+        scopeFullBtn.className = 'px-2.5 py-1 rounded-md font-medium text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white transition';
+        ayahRangeInputsContainer.classList.remove('hidden');
+      } else {
+        scopeFullBtn.className = 'px-2.5 py-1 rounded-md font-medium text-slate-950 bg-emerald-400 transition';
+        scopePartialBtn.className = 'px-2.5 py-1 rounded-md font-medium text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white transition';
+        ayahRangeInputsContainer.classList.add('hidden');
+      }
+    }
+
+    if (startAyah !== undefined) state.startAyah = startAyah;
+    if (endAyah !== undefined) state.endAyah = endAyah;
 
     if (!state.isPartial) {
       state.startAyah = 1;
@@ -542,8 +672,9 @@ document.addEventListener('DOMContentLoaded', async () => {
       basmalaSubtitle.textContent = 'Audio begins with Basmala before the Ayahs';
     }
 
-    updateAyahRangeBadge();
+    updateAyahRangeBadge(false);
     updateStep3Summary();
+    if (save) saveStudioSession();
   }
 
   function renderSurahDropdown(filterText: string = ''): void {
@@ -657,8 +788,9 @@ document.addEventListener('DOMContentLoaded', async () => {
     startAyahInput.value = '1';
     endAyahInput.value = String(maxAyah);
 
-    updateAyahRangeBadge();
+    updateAyahRangeBadge(false);
     updateStep3Summary();
+    saveStudioSession();
   });
 
   scopePartialBtn.addEventListener('click', () => {
@@ -667,11 +799,12 @@ document.addEventListener('DOMContentLoaded', async () => {
     scopeFullBtn.className = 'px-2.5 py-1 rounded-md font-medium text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white transition';
     ayahRangeInputsContainer.classList.remove('hidden');
 
-    updateAyahRangeBadge();
+    updateAyahRangeBadge(false);
     updateStep3Summary();
+    saveStudioSession();
   });
 
-  function updateAyahRangeBadge(): void {
+  function updateAyahRangeBadge(save = true): void {
     const cur = state.surahList.find((s) => s.number === state.surahNumber);
     const maxAyah = cur ? cur.ayah_count : 7;
 
@@ -690,17 +823,18 @@ document.addEventListener('DOMContentLoaded', async () => {
     const count = endVal - startVal + 1;
     ayahRangeSummaryBadge.innerHTML = `<span>Selected: Ayahs ${startVal} to ${endVal}</span><span class="text-slate-400 font-sans">(${count} Ayah${count > 1 ? 's' : ''} total)</span>`;
     updateStep3Summary();
+    if (save) saveStudioSession();
   }
 
-  startAyahInput.addEventListener('input', updateAyahRangeBadge);
+  startAyahInput.addEventListener('input', () => updateAyahRangeBadge(true));
   startAyahInput.addEventListener('change', () => {
-    updateAyahRangeBadge();
+    updateAyahRangeBadge(true);
     startAyahInput.value = String(state.startAyah);
   });
 
-  endAyahInput.addEventListener('input', updateAyahRangeBadge);
+  endAyahInput.addEventListener('input', () => updateAyahRangeBadge(true));
   endAyahInput.addEventListener('change', () => {
-    updateAyahRangeBadge();
+    updateAyahRangeBadge(true);
     endAyahInput.value = String(state.endAyah);
   });
 
@@ -708,11 +842,13 @@ document.addEventListener('DOMContentLoaded', async () => {
   hasIstiadhaCheckbox.addEventListener('change', () => {
     state.hasIstiadha = hasIstiadhaCheckbox.checked;
     updateStep3Summary();
+    saveStudioSession();
   });
 
   hasBasmalaCheckbox.addEventListener('change', () => {
     state.hasBasmala = hasBasmalaCheckbox.checked;
     updateStep3Summary();
+    saveStudioSession();
   });
 
   function updateStep3Summary(): void {
@@ -754,7 +890,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   }
 
   // Model Selection Controller
-  function updateModelSelection(modelId: 'tarteel-large-v3' | 'tarteel-base'): void {
+  function updateModelSelection(modelId: 'tarteel-large-v3' | 'tarteel-base', save = true): void {
     state.modelChoice = modelId;
 
     if (modelRadioLarge) modelRadioLarge.checked = modelId === 'tarteel-large-v3';
@@ -798,6 +934,8 @@ document.addEventListener('DOMContentLoaded', async () => {
         step3ModelBadge.className = 'text-amber-700 dark:text-amber-400 font-semibold font-mono';
       }
     }
+
+    if (save) saveStudioSession();
   }
 
   modelCardLarge?.addEventListener('click', () => updateModelSelection('tarteel-large-v3'));
@@ -809,8 +947,10 @@ document.addEventListener('DOMContentLoaded', async () => {
     try {
       const modelsData: ModelsResponse = await fetchModels();
       state.modelsCatalog = modelsData.models;
-      const rec = (modelsData.recommended_model as 'tarteel-large-v3' | 'tarteel-base') || 'tarteel-base';
-      updateModelSelection(rec);
+      const rawSession = localStorage.getItem(STORAGE_KEY);
+      const savedChoice = rawSession ? JSON.parse(rawSession).modelChoice : null;
+      const rec = savedChoice || (modelsData.recommended_model as 'tarteel-large-v3' | 'tarteel-base') || 'tarteel-base';
+      updateModelSelection(rec, false);
 
       if (hardwareAccText) {
         if (modelsData.device === 'mps') {
@@ -827,7 +967,8 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
   }
 
-  loadModelsCatalog();
+  await loadModelsCatalog();
+  await restoreSavedSession();
 
   // Drag and drop audio file
   dropZone.addEventListener('click', () => audioFileInput.click());
@@ -854,29 +995,32 @@ document.addEventListener('DOMContentLoaded', async () => {
   });
 
   // Recitation Mode Switcher
-  modeSingleBtn?.addEventListener('click', () => {
-    state.mode = 'single';
-    modeSingleBtn.className = 'px-3.5 py-1.5 rounded-lg font-bold text-slate-950 bg-emerald-400 transition flex items-center gap-1.5 shadow-sm';
-    modeSalatBtn?.setAttribute('class', 'px-3.5 py-1.5 rounded-lg font-medium text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white transition flex items-center gap-1.5');
-    if (activeModeTitle) activeModeTitle.textContent = '📿 Single Surah Continuous Recitation';
-    if (activeModeDescription) activeModeDescription.textContent = 'Align an entire Surah or selected Ayah range from one continuous recording.';
-    salatModeBanner?.classList.add('hidden');
-    singleSurahSelectorCard?.classList.remove('hidden');
-    singleSurahOptionsContainer?.classList.remove('hidden');
-    uploadBtnText.textContent = 'Normalize Audio & Inspect Duration →';
-  });
+  function setWorkflowMode(mode: 'single' | 'salat_jammat', save = true): void {
+    state.mode = mode;
+    if (mode === 'single') {
+      modeSingleBtn?.setAttribute('class', 'px-3.5 py-1.5 rounded-lg font-bold text-slate-950 bg-emerald-400 transition flex items-center gap-1.5 shadow-sm');
+      modeSalatBtn?.setAttribute('class', 'px-3.5 py-1.5 rounded-lg font-medium text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white transition flex items-center gap-1.5');
+      if (activeModeTitle) activeModeTitle.textContent = '📿 Single Surah Continuous Recitation';
+      if (activeModeDescription) activeModeDescription.textContent = 'Align an entire Surah or selected Ayah range from one continuous recording.';
+      salatModeBanner?.classList.add('hidden');
+      singleSurahSelectorCard?.classList.remove('hidden');
+      singleSurahOptionsContainer?.classList.remove('hidden');
+      uploadBtnText.textContent = 'Normalize Audio & Inspect Duration →';
+    } else {
+      modeSalatBtn?.setAttribute('class', 'px-3.5 py-1.5 rounded-lg font-bold text-slate-950 bg-emerald-400 transition flex items-center gap-1.5 shadow-sm');
+      modeSingleBtn?.setAttribute('class', 'px-3.5 py-1.5 rounded-lg font-medium text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white transition flex items-center gap-1.5');
+      if (activeModeTitle) activeModeTitle.textContent = '🕌 Salat Jama\'ah (Mosque Prayer) Mode';
+      if (activeModeDescription) activeModeDescription.textContent = 'Define recitation segments on the interactive waveform (e.g. Surah Al-Fatihah, then second Surahs per Rak\'ah).';
+      salatModeBanner?.classList.remove('hidden');
+      singleSurahSelectorCard?.classList.add('hidden');
+      singleSurahOptionsContainer?.classList.add('hidden');
+      uploadBtnText.textContent = 'Extract/Normalize Audio & Open Salat Segment Studio →';
+    }
+    if (save) saveStudioSession();
+  }
 
-  modeSalatBtn?.addEventListener('click', () => {
-    state.mode = 'salat_jammat';
-    modeSalatBtn.className = 'px-3.5 py-1.5 rounded-lg font-bold text-slate-950 bg-emerald-400 transition flex items-center gap-1.5 shadow-sm';
-    modeSingleBtn?.setAttribute('class', 'px-3.5 py-1.5 rounded-lg font-medium text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white transition flex items-center gap-1.5');
-    if (activeModeTitle) activeModeTitle.textContent = '🕌 Salat Jama\'ah (Mosque Prayer) Mode';
-    if (activeModeDescription) activeModeDescription.textContent = 'Define recitation segments on the interactive waveform (e.g. Surah Al-Fatihah, then second Surahs per Rak\'ah).';
-    salatModeBanner?.classList.remove('hidden');
-    singleSurahSelectorCard?.classList.add('hidden');
-    singleSurahOptionsContainer?.classList.add('hidden');
-    uploadBtnText.textContent = 'Extract/Normalize Audio & Open Salat Segment Studio →';
-  });
+  modeSingleBtn?.addEventListener('click', () => setWorkflowMode('single'));
+  modeSalatBtn?.addEventListener('click', () => setWorkflowMode('salat_jammat'));
 
   // Preset Buttons for Salat Jama'ah Segments
   addFatihahPresetBtn?.addEventListener('click', () => {
@@ -898,6 +1042,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     });
     studioPlayer?.setSalatSegments(state.salatSegments);
     renderSalatSegmentsTable();
+    saveStudioSession();
   });
 
   addSurahPresetBtn?.addEventListener('click', () => {
@@ -920,6 +1065,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     });
     studioPlayer?.setSalatSegments(state.salatSegments);
     renderSalatSegmentsTable();
+    saveStudioSession();
   });
 
   addSalatSegmentFromCurrentBtn?.addEventListener('click', () => {
@@ -940,6 +1086,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     });
     studioPlayer.setSalatSegments(state.salatSegments);
     renderSalatSegmentsTable();
+    saveStudioSession();
   });
 
   function renderSalatSegmentsTable(): void {
@@ -1066,11 +1213,13 @@ document.addEventListener('DOMContentLoaded', async () => {
         state.modelChoice
       );
       state.jobId = data.job_id;
+      state.filename = file.name;
       state.audioDurationSec = data.duration_sec;
       state.audioDurationFormatted = data.duration_formatted;
       state.audioUrl = data.audio_url;
       state.isVideo = Boolean(data.is_video);
       state.videoUrl = data.video_url || null;
+      state.currentStep = 'step3';
 
       // Update Step 3 Summary badge
       updateStep3Summary();
@@ -1104,8 +1253,11 @@ document.addEventListener('DOMContentLoaded', async () => {
             }
           ];
         }
+        saveStudioSession('step3');
+        step1Section.classList.add('hidden');
         initWaveSurferStudio();
       } else {
+        saveStudioSession('step3');
         // Show Step 2 Modal
         modalDurationText.textContent = state.audioDurationFormatted;
         splitPromptModal.classList.remove('hidden');
@@ -1123,17 +1275,21 @@ document.addEventListener('DOMContentLoaded', async () => {
   // Step 2 Modal Options
   modalOptionA.addEventListener('click', () => {
     splitPromptModal.classList.add('hidden');
+    step1Section.classList.add('hidden');
     initWaveSurferStudio();
   });
 
   modalOptionB.addEventListener('click', () => {
     splitPromptModal.classList.add('hidden');
+    step1Section.classList.add('hidden');
     state.splitPoints = [];
     startAlignmentPipeline();
   });
 
   // Step 3 WaveSurfer Timeline Initialization
   function initWaveSurferStudio(): void {
+    state.currentStep = 'step3';
+    step1Section.classList.add('hidden');
     step3Section.classList.remove('hidden');
     step3Section.scrollIntoView({ behavior: 'smooth' });
 
@@ -1181,10 +1337,12 @@ document.addEventListener('DOMContentLoaded', async () => {
       onSplitPointsChange: (splits) => {
         state.splitPoints = splits;
         updatePartsTable();
+        saveStudioSession();
       },
       onSalatSegmentsChange: (segs) => {
         state.salatSegments = segs;
         renderSalatSegmentsTable();
+        saveStudioSession();
       }
     });
 
@@ -1231,6 +1389,7 @@ document.addEventListener('DOMContentLoaded', async () => {
       setRecitationStartBtn.classList.remove('bg-amber-500/10', 'border-amber-500/30');
       setRecitationStartBtn.classList.add('bg-amber-500/40', 'border-amber-400');
     }
+    saveStudioSession();
   }
 
   setRecitationStartBtn.addEventListener('click', toggleRecitationStart);
@@ -1257,11 +1416,13 @@ document.addEventListener('DOMContentLoaded', async () => {
   addSplitBtn.addEventListener('click', () => {
     if (studioPlayer) {
       studioPlayer.addSplitPoint(studioPlayer.getCurrentTime());
+      saveStudioSession();
     }
   });
 
   resetSplitsBtn.addEventListener('click', () => {
     studioPlayer?.resetSplits();
+    saveStudioSession();
   });
 
   autoSuggestBtn.addEventListener('click', async () => {
@@ -1275,6 +1436,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         alert('No long silences (>= 1.5s) found. Try manually listening and pressing "S".');
       } else {
         studioPlayer.setSplitPoints(suggestions);
+        saveStudioSession();
       }
     } catch (err: any) {
       console.error(err);
@@ -1436,16 +1598,22 @@ document.addEventListener('DOMContentLoaded', async () => {
   }
 
   // Load Final Result & Setup Karaoke Player
-  async function loadFinalResultAndKaraoke(): Promise<void> {
+  async function loadFinalResultAndKaraoke(cachedResult?: AlignmentResult): Promise<void> {
     try {
-      const result: AlignmentResult = await fetchAlignmentResult(state.jobId!);
+      const result: AlignmentResult = cachedResult || await fetchAlignmentResult(state.jobId!);
       state.karaokeResult = result;
+      state.currentStep = 'step4';
 
       if (result.is_video !== undefined) {
         state.isVideo = Boolean(result.is_video);
         state.videoUrl = result.video_url || state.videoUrl;
       }
+      if (!state.audioUrl && result.audio_url) {
+        state.audioUrl = result.audio_url;
+      }
 
+      step1Section.classList.add('hidden');
+      step3Section.classList.add('hidden');
       step4ProgressSection.classList.add('hidden');
       step4VerifySection.classList.remove('hidden');
       step4VerifySection.scrollIntoView({ behavior: 'smooth' });
@@ -1493,9 +1661,102 @@ document.addEventListener('DOMContentLoaded', async () => {
       const activeAyahs = (result.all_ayahs && result.all_ayahs.length > 0) ? result.all_ayahs : (result.ayahs || []);
       renderKaraokeAyahs(karaokeAyahsContainer, activeAyahs, result.preamble || null, result.segments);
       setupKaraokeSync(activeMedia, karaokePlayBtn, karaokeCurrentTime, karaokeSeekSlider, activeAyahs, karaokeAyahsContainer);
+
+      saveStudioSession('step4');
     } catch (err: any) {
       console.error(err);
       alert('Error loading alignment result: ' + err.message);
+    }
+  }
+
+  async function restoreSavedSession(): Promise<void> {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (!raw) return;
+
+    try {
+      const session: SavedStudioSession = JSON.parse(raw);
+      if (!session) return;
+
+      console.log('Restoring saved studio session:', session);
+
+      // 1. Workflow Mode
+      if (session.mode) {
+        setWorkflowMode(session.mode, false);
+      }
+
+      // 2. Surah & Ayah Scope
+      if (session.surahNumber) {
+        selectSurah(session.surahNumber, session.isPartial, session.startAyah, session.endAyah, false);
+      }
+
+      // 3. Preambles
+      if (typeof session.hasIstiadha === 'boolean') {
+        state.hasIstiadha = session.hasIstiadha;
+        hasIstiadhaCheckbox.checked = session.hasIstiadha;
+      }
+      if (typeof session.hasBasmala === 'boolean') {
+        state.hasBasmala = session.hasBasmala;
+        hasBasmalaCheckbox.checked = session.hasBasmala;
+      }
+
+      // 4. Model Selection
+      if (session.modelChoice === 'tarteel-large-v3' || session.modelChoice === 'tarteel-base') {
+        updateModelSelection(session.modelChoice, false);
+      }
+
+      // 5. CPU Threads
+      if (typeof session.cpuThreads === 'number' && session.cpuThreads > 0) {
+        state.cpuThreads = session.cpuThreads;
+        applyCpuAllocation(session.cpuThreads, false);
+      }
+
+      // 6. Audio/Video Job Session
+      if (session.jobId) {
+        try {
+          const jobInfo = await fetchJobInfo(session.jobId);
+          if (jobInfo && jobInfo.audio_exists !== false) {
+            state.jobId = session.jobId;
+            state.filename = session.filename || null;
+            state.isVideo = Boolean(session.isVideo);
+            state.videoUrl = session.videoUrl || null;
+            state.audioUrl = session.audioUrl || jobInfo.audio_url || null;
+            state.audioDurationSec = session.audioDurationSec || jobInfo.duration_sec || 0;
+            state.audioDurationFormatted = session.audioDurationFormatted || jobInfo.duration_formatted || '00:00:00';
+            state.splitPoints = session.splitPoints || [];
+            state.salatSegments = session.salatSegments || [];
+            state.currentStep = session.currentStep || 'step1';
+
+            updateStep3Summary();
+
+            if (session.currentStep === 'step4' && session.karaokeResult) {
+              // Direct restore into Step 4 Karaoke verification player!
+              step1Section.classList.add('hidden');
+              step3Section.classList.add('hidden');
+              step4ProgressSection.classList.add('hidden');
+              await loadFinalResultAndKaraoke(session.karaokeResult);
+            } else if (session.currentStep === 'step3' && state.audioUrl) {
+              // Direct restore into Step 3 Waveform timeline
+              step1Section.classList.add('hidden');
+              initWaveSurferStudio();
+            } else {
+              // Show Restored Session Banner on Step 1
+              if (restoredSessionBanner && restoredSessionTitle && restoredSessionDesc) {
+                restoredSessionBanner.classList.remove('hidden');
+                const name = session.filename || `Job ${session.jobId.slice(0, 8)}`;
+                const modeLabel = session.mode === 'salat_jammat' ? 'Salat Jama\'ah Mode' : 'Single Surah Mode';
+                restoredSessionTitle.textContent = `Restored Session: ${name} (${modeLabel})`;
+                restoredSessionDesc.textContent = `Duration: ${state.audioDurationFormatted} • ${session.mode === 'salat_jammat' ? `${state.salatSegments.length} Segments` : `${state.splitPoints.length} Splits`}`;
+              }
+            }
+          } else {
+            console.warn('Persisted job audio not found on server disk.');
+          }
+        } catch (jobErr) {
+          console.warn('Could not verify persisted job on server:', jobErr);
+        }
+      }
+    } catch (e) {
+      console.error('Failed to parse or restore saved studio session:', e);
     }
   }
 

@@ -109,6 +109,24 @@ export async function startAlignment(payload: AlignRequestPayload): Promise<void
   }
 }
 
+export async function fetchJobInfo(jobId: string): Promise<any> {
+  const res = await fetch(`/api/job/${jobId}`);
+  if (!res.ok) throw new Error('Job not found on server');
+  return res.json();
+}
+
+export async function saveJobClientState(jobId: string, payload: any): Promise<void> {
+  try {
+    await fetch(`/api/job/${jobId}/save-state`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+  } catch (err) {
+    console.warn('Could not sync state with backend:', err);
+  }
+}
+
 export async function startMultiAlignment(payload: MultiSegmentAlignRequestPayload): Promise<void> {
   const res = await fetch('/api/align-multi', {
     method: 'POST',

@@ -57,6 +57,56 @@ os.makedirs(OUTPUTS_DIR, exist_ok=True)
 # job_id -> { "status": "...", "progress": 0, "message": "...", "result": ..., "subscribers": [...] }
 JOBS: Dict[str, Dict[str, Any]] = {}
 
+def save_job_meta(job: Dict[str, Any]):
+    """Persists job metadata to disk in JSON format so state survives backend restarts."""
+    try:
+        job_id = job.get("job_id")
+        if not job_id:
+            return
+        job_dir = os.path.join(UPLOADS_DIR, job_id)
+        os.makedirs(job_dir, exist_ok=True)
+        meta_path = os.path.join(job_dir, "job_meta.json")
+        # Exclude non-serializable objects (like asyncio.Queue)
+        serializable = {k: v for k, v in job.items() if k != "events"}
+        with open(meta_path, "w", encoding="utf-8") as f:
+            json.dump(serializable, f, ensure_ascii=False, indent=2)
+    except Exception as e:
+        logger.warning(f"Could not persist job meta for {job.get('job_id')}: {e}")
+
+def load_job_from_disk(job_id: str) -> Optional[Dict[str, Any]]:
+    """Loads a previously saved job from disk into memory."""
+    meta_path = os.path.join(UPLOADS_DIR, job_id, "job_meta.json")
+    if os.path.exists(meta_path):
+        try:
+            with open(meta_path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            data["events"] = asyncio.Queue()
+            JOBS[job_id] = data
+            return data
+        except Exception as e:
+            logger.warning(f"Error loading job {job_id} from disk: {e}")
+    return None
+
+def ensure_job(job_id: str) -> Dict[str, Any]:
+    """Retrieves a job by ID from memory or disk, or raises 404."""
+    if job_id not in JOBS:
+        load_job_from_disk(job_id)
+    if job_id not in JOBS:
+        raise HTTPException(status_code=404, detail="Job not found")
+    return JOBS[job_id]
+
+@app.on_event("startup")
+def startup_load_persisted_jobs():
+    """Restores all existing jobs from disk storage upon server startup."""
+    count = 0
+    if os.path.exists(UPLOADS_DIR):
+        for entry in os.listdir(UPLOADS_DIR):
+            job_path = os.path.join(UPLOADS_DIR, entry)
+            if os.path.isdir(job_path):
+                if load_job_from_disk(entry):
+                    count += 1
+    logger.info(f"Restored {count} persisted job(s) from disk storage.")
+
 class AlignRequest(BaseModel):
     job_id: str
     surah_number: int
@@ -83,10 +133,6 @@ class MultiSegmentAlignRequest(BaseModel):
     job_id: str
     mode: str = "salat_jammat"
     segments: List[RecitationSegment]
-    model_choice: Optional[str] = None
-    has_basmala: Optional[bool] = True
-    split_points: List[float] = []
-    recitation_start_sec: Optional[float] = None
     model_choice: Optional[str] = None
 
 class HardwareConfigPayload(BaseModel):
@@ -217,6 +263,7 @@ async def api_upload(
         "result": None,
         "events": asyncio.Queue()
     }
+    save_job_meta(JOBS[job_id])
 
     return {
         "job_id": job_id,
@@ -232,16 +279,71 @@ async def api_upload(
         "video_url": f"/api/video/{job_id}" if is_video else None,
         "audio_url": f"/api/audio/{job_id}",
         "duration_sec": duration_sec,
-        "duration_formatted": duration_str,
-        "audio_url": f"/api/audio/{job_id}"
+        "duration_formatted": duration_str
     }
+
+@app.get("/api/job/{job_id}")
+def api_get_job(job_id: str):
+    """Returns metadata for an existing or restored job."""
+    job = ensure_job(job_id)
+    wav_path = job.get("normalized_wav", "")
+    if not os.path.exists(wav_path):
+        raise HTTPException(status_code=404, detail="Audio file no longer exists on disk")
+    return {
+        "job_id": job["job_id"],
+        "surah_number": job.get("surah_number", 1),
+        "start_ayah": job.get("start_ayah", 1),
+        "end_ayah": job.get("end_ayah"),
+        "has_istiadha": job.get("has_istiadha", True),
+        "has_basmala": job.get("has_basmala", True),
+        "model_choice": job.get("model_choice"),
+        "filename": job.get("filename"),
+        "is_video": job.get("is_video", False),
+        "media_type": job.get("media_type", "audio"),
+        "video_url": job.get("video_url"),
+        "audio_url": job.get("audio_url", f"/api/audio/{job_id}"),
+        "duration_sec": job.get("duration_sec", 0.0),
+        "duration_formatted": job.get("duration_formatted", "00:00:00"),
+        "status": job.get("status"),
+        "progress": job.get("progress", 0),
+        "stage": job.get("stage", "idle"),
+        "message": job.get("message", ""),
+        "has_result": bool(job.get("result")),
+        "mode": job.get("mode", "single"),
+        "split_points": job.get("split_points", []),
+        "salat_segments": job.get("salat_segments", job.get("segments", []))
+    }
+
+@app.post("/api/job/{job_id}/save-state")
+def api_save_job_client_state(job_id: str, payload: Dict[str, Any]):
+    """Saves user selections, split points, or salat segments to server-side job storage."""
+    job = ensure_job(job_id)
+    if "mode" in payload:
+        job["mode"] = payload["mode"]
+    if "split_points" in payload:
+        job["split_points"] = payload["split_points"]
+    if "salat_segments" in payload:
+        job["salat_segments"] = payload["salat_segments"]
+    if "surah_number" in payload:
+        job["surah_number"] = payload["surah_number"]
+    if "start_ayah" in payload:
+        job["start_ayah"] = payload["start_ayah"]
+    if "end_ayah" in payload:
+        job["end_ayah"] = payload["end_ayah"]
+    if "has_istiadha" in payload:
+        job["has_istiadha"] = payload["has_istiadha"]
+    if "has_basmala" in payload:
+        job["has_basmala"] = payload["has_basmala"]
+    if "model_choice" in payload:
+        job["model_choice"] = payload["model_choice"]
+    save_job_meta(job)
+    return {"status": "saved", "job_id": job_id}
 
 @app.api_route("/api/audio/{job_id}", methods=["GET", "HEAD"])
 def api_serve_audio(job_id: str):
     """Streams the normalized WAV audio for WaveSurfer playback with range support."""
-    if job_id not in JOBS:
-        raise HTTPException(status_code=404, detail="Job not found")
-    audio_path = JOBS[job_id]["normalized_wav"]
+    job = ensure_job(job_id)
+    audio_path = job["normalized_wav"]
     if not os.path.exists(audio_path):
         raise HTTPException(status_code=404, detail="Audio file not found on disk")
     return FileResponse(audio_path, media_type="audio/wav")
@@ -249,9 +351,7 @@ def api_serve_audio(job_id: str):
 @app.api_route("/api/video/{job_id}", methods=["GET", "HEAD"])
 def api_serve_video(job_id: str):
     """Streams the uploaded video file for synchronized video recitation playback."""
-    if job_id not in JOBS:
-        raise HTTPException(status_code=404, detail="Job not found")
-    job = JOBS[job_id]
+    job = ensure_job(job_id)
     raw_path = job["raw_path"]
     if not os.path.exists(raw_path):
         raise HTTPException(status_code=404, detail="Video file not found on disk")
@@ -274,10 +374,11 @@ def api_serve_video(job_id: str):
 def api_suggest_splits(payload: Dict[str, Any]):
     """Uses FFmpeg silence detection to propose split points at natural pauses."""
     job_id = payload.get("job_id")
-    if not job_id or job_id not in JOBS:
+    if not job_id:
         raise HTTPException(status_code=404, detail="Invalid job_id")
+    job = ensure_job(job_id)
 
-    normalized_wav = JOBS[job_id]["normalized_wav"]
+    normalized_wav = job["normalized_wav"]
     try:
         suggested = suggest_split_points(normalized_wav)
         return {
@@ -300,7 +401,7 @@ def _run_alignment_task(
     model_choice: Optional[str] = None
 ):
     """Background worker for alignment."""
-    job = JOBS.get(job_id)
+    job = ensure_job(job_id)
     if not job:
         return
 
@@ -358,6 +459,7 @@ def _run_alignment_task(
         with open(out_path, "w", encoding="utf-8") as f:
             json.dump(result, f, ensure_ascii=False, indent=2)
         job["output_file"] = out_path
+        save_job_meta(job)
 
         if queue is not None:
             loop.run_until_complete(queue.put({"stage": "complete", "percent": 100, "message": "All done!"}))
@@ -367,6 +469,7 @@ def _run_alignment_task(
         job["status"] = "failed"
         job["error"] = str(e)
         job["message"] = f"Alignment error: {e}"
+        save_job_meta(job)
         if queue is not None:
             loop.run_until_complete(queue.put({"stage": "failed", "percent": job["progress"], "message": str(e)}))
     finally:
@@ -378,21 +481,27 @@ def api_start_align(req: AlignRequest, background_tasks: BackgroundTasks):
     Step 3/4: Dispatches the 4-Stage AI alignment pipeline as a background task.
     """
     job_id = req.job_id
-    if job_id not in JOBS:
-        raise HTTPException(status_code=404, detail="Job not found")
+    job = ensure_job(job_id)
 
-    job = JOBS[job_id]
     job["status"] = "processing"
     job["progress"] = 0
     job["stage"] = "starting"
     job["message"] = "Starting alignment pipeline..."
+    job["mode"] = "single"
+    job["split_points"] = req.split_points
 
     start_ayah = req.start_ayah if req.start_ayah is not None else job.get("start_ayah", 1)
     end_ayah = req.end_ayah if req.end_ayah is not None else job.get("end_ayah", None)
     has_istiadha = req.has_istiadha if req.has_istiadha is not None else job.get("has_istiadha", True)
     has_basmala = req.has_basmala if req.has_basmala is not None else job.get("has_basmala", True)
     model_choice = req.model_choice or job.get("model_choice") or get_default_model_choice()
+    job["surah_number"] = req.surah_number
+    job["start_ayah"] = start_ayah
+    job["end_ayah"] = end_ayah
+    job["has_istiadha"] = has_istiadha
+    job["has_basmala"] = has_basmala
     job["model_choice"] = model_choice
+    save_job_meta(job)
 
     background_tasks.add_task(
         _run_alignment_task,
@@ -421,7 +530,7 @@ def _run_multi_segment_alignment_task(
     model_choice: Optional[str] = None
 ):
     """Background worker for Salat Jama'ah / Multi-Segment alignment."""
-    job = JOBS.get(job_id)
+    job = ensure_job(job_id)
     if not job:
         return
 
@@ -465,6 +574,7 @@ def _run_multi_segment_alignment_task(
         with open(out_path, "w", encoding="utf-8") as f:
             json.dump(result, f, ensure_ascii=False, indent=2)
         job["output_file"] = out_path
+        save_job_meta(job)
 
         if queue is not None:
             loop.run_until_complete(queue.put({"stage": "complete", "percent": 100, "message": "All done!"}))
@@ -474,6 +584,7 @@ def _run_multi_segment_alignment_task(
         job["status"] = "failed"
         job["error"] = str(e)
         job["message"] = f"Alignment error: {e}"
+        save_job_meta(job)
         if queue is not None:
             loop.run_until_complete(queue.put({"stage": "failed", "percent": job["progress"], "message": str(e)}))
     finally:
@@ -485,10 +596,8 @@ def api_start_multi_align(req: MultiSegmentAlignRequest, background_tasks: Backg
     Dispatches multi-segment forced alignment for Salat Jama'ah prayer recitations.
     """
     job_id = req.job_id
-    if job_id not in JOBS:
-        raise HTTPException(status_code=404, detail="Job not found")
+    job = ensure_job(job_id)
 
-    job = JOBS[job_id]
     job["status"] = "processing"
     job["progress"] = 0
     job["stage"] = "starting"
@@ -499,6 +608,9 @@ def api_start_multi_align(req: MultiSegmentAlignRequest, background_tasks: Backg
     job["model_choice"] = model_choice
 
     seg_dicts = [s.model_dump() for s in req.segments]
+    job["salat_segments"] = seg_dicts
+    save_job_meta(job)
+
     background_tasks.add_task(
         _run_multi_segment_alignment_task,
         job_id,
@@ -519,10 +631,7 @@ async def api_progress_sse(job_id: str, request: Request):
     """
     Server-Sent Events (SSE) endpoint for real-time progress updates.
     """
-    if job_id not in JOBS:
-        raise HTTPException(status_code=404, detail="Job not found")
-
-    job = JOBS[job_id]
+    job = ensure_job(job_id)
     queue: asyncio.Queue = job["events"]
 
     async def event_generator():
@@ -556,9 +665,7 @@ async def api_progress_sse(job_id: str, request: Request):
 @app.get("/api/result/{job_id}")
 def api_get_result(job_id: str):
     """Fetches final alignment JSON result."""
-    if job_id not in JOBS:
-        raise HTTPException(status_code=404, detail="Job not found")
-    job = JOBS[job_id]
+    job = ensure_job(job_id)
     if job.get("status") == "failed":
         raise HTTPException(status_code=500, detail=job.get("error") or job.get("message", "Alignment failed"))
     if job.get("status") != "completed" or not job.get("result"):
@@ -568,9 +675,7 @@ def api_get_result(job_id: str):
 @app.get("/api/export/{job_id}")
 def api_export_json(job_id: str):
     """Downloads surah_{number}_timestamps.json or salat_jammat_{job_id}_timestamps.json."""
-    if job_id not in JOBS:
-        raise HTTPException(status_code=404, detail="Job not found")
-    job = JOBS[job_id]
+    job = ensure_job(job_id)
     out_path = job.get("output_file")
     if not out_path or not os.path.exists(out_path):
         raise HTTPException(status_code=404, detail="Output file not ready")
