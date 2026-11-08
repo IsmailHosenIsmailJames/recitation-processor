@@ -7,4 +7,5 @@ outputs/
 *.log
 node_modules/
 frontend/dist/
+models/
 

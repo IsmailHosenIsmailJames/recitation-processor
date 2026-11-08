@@ -1,14 +1,20 @@
+import os
 import torch
 import logging
 
 logger = logging.getLogger(__name__)
+
+CPU_COUNT = os.cpu_count() or 4
+# On multi-core systems, allocate up to 4 parallel workers, each with 2+ threads
+NUM_WORKERS = min(4, max(1, CPU_COUNT // 2))
+CPU_THREADS_PER_WORKER = max(1, CPU_COUNT // NUM_WORKERS)
 
 def get_device_info():
     """
     Detects best available hardware accelerator:
       - CUDA -> 'cuda' (float16)
       - Apple Silicon MPS -> 'mps' (float32)
-      - Fallback -> 'cpu' (float32)
+      - Fallback -> 'cpu' (int8 for CTranslate2 vector acceleration)
     Returns:
         tuple (device_name: str, torch_dtype: torch.dtype, compute_type_str: str)
     """
@@ -26,8 +32,8 @@ def get_device_info():
     else:
         device = "cpu"
         dtype = torch.float32
-        compute_type = "float32"
-        logger.info("💻 Using CPU execution (float32)")
+        compute_type = "int8"
+        logger.info(f"💻 Using Multi-Core CPU CTranslate2 INT8 execution ({CPU_COUNT} cores, {NUM_WORKERS} workers x {CPU_THREADS_PER_WORKER} threads)")
 
     return device, dtype, compute_type
 

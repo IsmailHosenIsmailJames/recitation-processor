@@ -63,6 +63,8 @@ uv pip install --python .venv/bin/python \
     soundfile \
     scipy \
     "stable-ts>=2.17.0" \
+    faster-whisper \
+    ctranslate2 \
     silero-vad \
     transformers \
     accelerate \

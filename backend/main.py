@@ -10,7 +10,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
-from backend.device import DEVICE, TORCH_DTYPE, COMPUTE_TYPE
+from backend.device import DEVICE, TORCH_DTYPE, COMPUTE_TYPE, NUM_WORKERS, CPU_THREADS_PER_WORKER, CPU_COUNT
 from backend.quran_data import get_surah_list, get_surah_data
 from backend.audio_utils import (
     check_ffmpeg_installed,
@@ -62,6 +62,9 @@ def api_health():
         "ffmpeg_installed": ffmpeg_ok,
         "device": DEVICE,
         "compute_type": COMPUTE_TYPE,
+        "cpu_count": CPU_COUNT,
+        "parallel_workers": NUM_WORKERS,
+        "threads_per_worker": CPU_THREADS_PER_WORKER,
         "python_version": "3.11"
     }
 
@@ -184,8 +187,9 @@ def _run_alignment_task(job_id: str, split_points: List[float], recitation_start
         job["stage"] = info.get("stage", "aligning")
         job["progress"] = info.get("percent", 0)
         job["message"] = info.get("message", "")
-        # Push to SSE queue
-        loop.run_until_complete(queue.put(info))
+        # Push to SSE queue if present
+        if queue is not None:
+            loop.run_until_complete(queue.put(info))
 
     try:
         normalized_wav = job["normalized_wav"]
@@ -216,14 +220,16 @@ def _run_alignment_task(job_id: str, split_points: List[float], recitation_start
             json.dump(result, f, ensure_ascii=False, indent=2)
         job["output_file"] = out_path
 
-        loop.run_until_complete(queue.put({"stage": "completed", "percent": 100, "message": "All done!"}))
+        if queue is not None:
+            loop.run_until_complete(queue.put({"stage": "completed", "percent": 100, "message": "All done!"}))
 
     except Exception as e:
         logger.error(f"Job {job_id} failed: {e}", exc_info=True)
         job["status"] = "failed"
         job["error"] = str(e)
         job["message"] = f"Alignment error: {e}"
-        loop.run_until_complete(queue.put({"stage": "failed", "percent": job["progress"], "message": str(e)}))
+        if queue is not None:
+            loop.run_until_complete(queue.put({"stage": "failed", "percent": job["progress"], "message": str(e)}))
     finally:
         loop.close()
 

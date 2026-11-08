@@ -1,13 +1,15 @@
 import os
 import math
 import logging
+import subprocess
 import numpy as np
 import soundfile as sf
 import torch
 from typing import List, Dict, Any, Tuple, Optional, Callable
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from rapidfuzz import fuzz
 
-from backend.device import DEVICE, TORCH_DTYPE
+from backend.device import DEVICE, TORCH_DTYPE, COMPUTE_TYPE, NUM_WORKERS, CPU_THREADS_PER_WORKER
 from backend.quran_data import normalize_arabic, get_surah_data
 from backend.audio_utils import get_audio_duration_sec
 
@@ -45,25 +47,58 @@ def get_vad_model():
 
 def get_alignment_model():
     """
-    Lazy-loads tarteel-ai/whisper-base-ar-quran wrapped with stable-ts.
-    Uses hardware auto-detection (CUDA / Apple Silicon MPS / CPU).
+    Lazy-loads tarteel-ai/whisper-base-ar-quran wrapped with stable-ts and CTranslate2.
+    Uses multi-worker INT8 parallel execution across CPU threads.
     """
     global _WHISPER_STABLE_MODEL
     if _WHISPER_STABLE_MODEL is None:
         import stable_whisper
-        model_name = "tarteel-ai/whisper-base-ar-quran"
-        logger.info(f"Loading {model_name} with stable-ts on device='{DEVICE}'...")
-        try:
-            _WHISPER_STABLE_MODEL = stable_whisper.load_hf_whisper(model_name, device=DEVICE)
-            logger.info(f"Successfully loaded {model_name} on {DEVICE}.")
-        except Exception as e:
-            logger.warning(f"Failed loading HF model directly on {DEVICE}: {e}. Retrying on CPU or standard whisper...")
+
+        project_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        ct2_local_path = os.path.join(project_root, "models", "tarteel_whisper_ct2_int8")
+
+        # Check if converted CTranslate2 INT8 model is available, or convert it
+        if not os.path.exists(ct2_local_path):
+            logger.info("Local CT2 model not found. Converting tarteel-ai/whisper-base-ar-quran to INT8...")
             try:
-                _WHISPER_STABLE_MODEL = stable_whisper.load_hf_whisper(model_name, device="cpu")
-                logger.info(f"Loaded {model_name} on CPU.")
-            except Exception as e2:
-                logger.error(f"Failed fallback load: {e2}. Loading whisper base as fallback...")
-                _WHISPER_STABLE_MODEL = stable_whisper.load_model("base", device=DEVICE)
+                os.makedirs(os.path.dirname(ct2_local_path), exist_ok=True)
+                cmd = [
+                    "ct2-transformers-converter",
+                    "--model", "tarteel-ai/whisper-base-ar-quran",
+                    "--output_dir", ct2_local_path,
+                    "--quantization", "int8",
+                    "--low_cpu_mem_usage",
+                    "--force"
+                ]
+                subprocess.run(cmd, check=True)
+                logger.info("Successfully converted model to CTranslate2 INT8 format.")
+            except Exception as e:
+                logger.warning(f"Could not convert local CT2 model: {e}. Falling back to standard model path.")
+                ct2_local_path = "Systran/faster-whisper-base"
+
+        model_target = ct2_local_path if os.path.exists(ct2_local_path) else "base"
+        ct2_device = "cpu" if DEVICE == "mps" else DEVICE
+        ct2_compute_type = "int8" if DEVICE == "cpu" else COMPUTE_TYPE
+
+        logger.info(f"Loading {model_target} via faster-whisper on device='{ct2_device}', compute_type='{ct2_compute_type}', workers={NUM_WORKERS}, threads={CPU_THREADS_PER_WORKER}...")
+        try:
+            _WHISPER_STABLE_MODEL = stable_whisper.load_faster_whisper(
+                model_target,
+                device=ct2_device,
+                compute_type=ct2_compute_type,
+                cpu_threads=CPU_THREADS_PER_WORKER,
+                num_workers=NUM_WORKERS
+            )
+            logger.info(f"Successfully loaded faster-whisper model ({model_target}) with {NUM_WORKERS} parallel workers.")
+        except Exception as e:
+            logger.warning(f"Failed loading faster-whisper model ({e}). Retrying with base fallback...")
+            _WHISPER_STABLE_MODEL = stable_whisper.load_faster_whisper(
+                "base",
+                device=ct2_device,
+                compute_type=ct2_compute_type,
+                cpu_threads=CPU_THREADS_PER_WORKER,
+                num_workers=NUM_WORKERS
+            )
     return _WHISPER_STABLE_MODEL
 
 def trim_trailing_silence_rms(
@@ -411,7 +446,53 @@ def run_alignment_pipeline(
 
         logger.info(f"Part {part_num}: Silero VAD identified {len(chunks_sec)} speech chunks.")
 
-        # Stage 3: Ayah Identification & Constraint Propagation
+        # Stage 3: Parallel Pre-Transcription of Speech Chunks
+        total_chunks = len(chunks_sec)
+        chunk_cache = {}
+
+        notify(
+            "chunk_transcribe",
+            part_progress_base + 2,
+            f"Transcribing {total_chunks} speech chunks in parallel across {NUM_WORKERS} workers...",
+            {"total_chunks": total_chunks}
+        )
+
+        def transcribe_single_chunk(idx_and_ch):
+            idx, ch_data = idx_and_ch
+            dur = ch_data["end_sec"] - ch_data["start_sec"]
+            if dur < 0.2:
+                return idx, "", []
+            c_audio = audio_np[int(ch_data["start_sec"] * 16000) : int(ch_data["end_sec"] * 16000)]
+            try:
+                res = whisper_model.transcribe(c_audio, language="ar", vad=False)
+                c_text = res.text.strip()
+                c_words = list(res.all_words()) if hasattr(res, "all_words") else []
+                return idx, c_text, c_words
+            except Exception as e:
+                logger.warning(f"Whisper transcribe error on chunk {idx}: {e}")
+                return idx, "", []
+
+        with ThreadPoolExecutor(max_workers=NUM_WORKERS) as executor:
+            transcribe_futures = [
+                executor.submit(transcribe_single_chunk, (i, ch))
+                for i, ch in enumerate(chunks_sec)
+            ]
+            completed_count = 0
+            for fut in as_completed(transcribe_futures):
+                idx, c_text, c_words = fut.result()
+                chunk_cache[idx] = (c_text, c_words)
+                completed_count += 1
+                if completed_count % max(1, total_chunks // 4) == 0 or completed_count == total_chunks:
+                    pct = part_progress_base + 2 + int((completed_count / total_chunks) * 20)
+                    notify(
+                        "chunk_transcribe",
+                        pct,
+                        f"Parallel transcription: {completed_count}/{total_chunks} speech chunks processed",
+                        {"completed_chunks": completed_count, "total_chunks": total_chunks}
+                    )
+
+        # Stage 3b: Ayah Identification & Constraint Propagation
+        ayah_tasks_for_part = []
         chunk_idx = 0
         while chunk_idx < len(chunks_sec) and current_ayah_idx < total_ayahs:
             canonical_ayah = canonical_ayahs[current_ayah_idx]
@@ -440,17 +521,18 @@ def run_alignment_pipeline(
                     chunk_idx += 1
                     continue
 
-                chunk_audio = audio_np[int(ch["start_sec"] * 16000) : int(ch["end_sec"] * 16000)]
-
-                # Transcribe chunk
-                try:
-                    res = whisper_model.transcribe(chunk_audio, language="ar", vad=False)
-                    chunk_text = res.text.strip()
-                    words = list(res.all_words()) if hasattr(res, "all_words") else []
-                except Exception as e:
-                    logger.warning(f"Whisper transcribe error on chunk {chunk_idx}: {e}")
-                    chunk_text = ""
-                    words = []
+                if chunk_idx in chunk_cache:
+                    chunk_text, words = chunk_cache[chunk_idx]
+                else:
+                    chunk_audio = audio_np[int(ch["start_sec"] * 16000) : int(ch["end_sec"] * 16000)]
+                    try:
+                        res = whisper_model.transcribe(chunk_audio, language="ar", vad=False)
+                        chunk_text = res.text.strip()
+                        words = list(res.all_words()) if hasattr(res, "all_words") else []
+                    except Exception as e:
+                        logger.warning(f"Whisper transcribe error on chunk {chunk_idx}: {e}")
+                        chunk_text = ""
+                        words = []
 
                 # Preamble detection (Isti'adha / Basmala)
                 # Evaluated primarily at the start of recitation (current_ayah_idx == 0)
@@ -492,6 +574,8 @@ def run_alignment_pipeline(
                             }
                             logger.info(f"Detected subchunk Isti'adha: [{ist_start}ms - {ist_end}ms]; slicing remainder at +{split_time:.2f}s")
                             ch["start_sec"] += split_time
+                            if chunk_idx in chunk_cache:
+                                del chunk_cache[chunk_idx]
                             continue
 
                     if p_type == "basmala" and surah_number > 1:
@@ -520,6 +604,8 @@ def run_alignment_pipeline(
                             }
                             logger.info(f"Detected subchunk Basmala for Surah {surah_number}; slicing remainder at +{split_time:.2f}s")
                             ch["start_sec"] += split_time
+                            if chunk_idx in chunk_cache:
+                                del chunk_cache[chunk_idx]
                             continue
 
                 # Check if current chunk contains current Ayah and extends into next Ayah
@@ -533,6 +619,8 @@ def run_alignment_pipeline(
                         })
                         accumulated_transcription = " ".join([w.word for w in words if w.end <= ayah_split_sec])
                         ch["start_sec"] += ayah_split_sec
+                        if chunk_idx in chunk_cache:
+                            del chunk_cache[chunk_idx]
                         # Leave chunk_idx at current index so the remainder is processed next
                         break
 
@@ -593,58 +681,93 @@ def run_alignment_pipeline(
             ayah_start_ms = int(round((part_offset_sec + ayah_local_start_sec) * 1000))
             ayah_end_ms = int(round((part_offset_sec + ayah_local_end_sec) * 1000))
 
-            # Stage 4: Word-by-Word Forced Alignment & Reconciliation
-            ayah_audio_slice = audio_np[int(ayah_local_start_sec * 16000) : int(ayah_local_end_sec * 16000)]
+            ayah_tasks_for_part.append({
+                "ayah_number": ayah_num,
+                "canonical_text": canonical_text,
+                "expected_words": expected_words,
+                "local_start_sec": ayah_local_start_sec,
+                "local_end_sec": ayah_local_end_sec,
+                "ayah_start_ms": ayah_start_ms,
+                "ayah_end_ms": ayah_end_ms,
+                "audio_slice": audio_np[int(ayah_local_start_sec * 16000) : int(ayah_local_end_sec * 16000)]
+            })
+
+            current_ayah_idx += 1
+
+        # Stage 4: Parallel Word-by-Word Forced Alignment & Reconciliation
+        total_ayahs_in_part = len(ayah_tasks_for_part)
+        notify(
+            "alignment_start",
+            part_progress_base + 25,
+            f"Running parallel word forced alignment for {total_ayahs_in_part} Ayahs across {NUM_WORKERS} workers...",
+            {"ayah_count": total_ayahs_in_part}
+        )
+
+        def align_single_ayah(task):
+            a_num = task["ayah_number"]
+            a_audio = task["audio_slice"]
+            a_start_ms = task["ayah_start_ms"]
+            a_end_ms = task["ayah_end_ms"]
+            local_dur = task["local_end_sec"] - task["local_start_sec"]
 
             # Reverb / Room decay end-trim using RMS energy threshold
-            trimmed_dur_sec = trim_trailing_silence_rms(ayah_audio_slice, sr=16000, threshold_db=-38.0)
-            if trimmed_dur_sec < (ayah_local_end_sec - ayah_local_start_sec) and trimmed_dur_sec >= 0.5:
-                ayah_end_ms = ayah_start_ms + int(round(trimmed_dur_sec * 1000))
-                ayah_audio_slice = ayah_audio_slice[: int(trimmed_dur_sec * 16000)]
+            trimmed_dur_sec = trim_trailing_silence_rms(a_audio, sr=16000, threshold_db=-38.0)
+            if trimmed_dur_sec < local_dur and trimmed_dur_sec >= 0.5:
+                a_end_ms = a_start_ms + int(round(trimmed_dur_sec * 1000))
+                a_audio = a_audio[: int(trimmed_dur_sec * 16000)]
 
-            ayah_duration_ms = max(100, ayah_end_ms - ayah_start_ms)
+            a_dur_ms = max(100, a_end_ms - a_start_ms)
 
-            # Forced alignment via stable-ts
             detected_word_segments = []
             try:
-                aligned_res = whisper_model.align(ayah_audio_slice, canonical_text, language="ar")
+                aligned_res = whisper_model.align(a_audio, task["canonical_text"], language="ar")
                 if hasattr(aligned_res, "all_words"):
                     for w in aligned_res.all_words():
                         detected_word_segments.append({
                             "text": w.word,
-                            "start_ms": ayah_start_ms + int(round(w.start * 1000)),
-                            "end_ms": ayah_start_ms + int(round(w.end * 1000))
+                            "start_ms": a_start_ms + int(round(w.start * 1000)),
+                            "end_ms": a_start_ms + int(round(w.end * 1000))
                         })
             except Exception as e:
-                logger.warning(f"Stable-ts align failed on Ayah {ayah_num}: {e}")
+                logger.warning(f"Stable-ts align failed on Ayah {a_num}: {e}")
 
             # Reconcile word segments: 100% guarantee canonical Uthmani word count match
             reconciled_words = reconcile_word_segments(
                 detected_segments=detected_word_segments,
-                expected_words=expected_words,
-                ayah_start_ms=ayah_start_ms,
-                ayah_end_ms=ayah_end_ms
+                expected_words=task["expected_words"],
+                ayah_start_ms=a_start_ms,
+                ayah_end_ms=a_end_ms
             )
 
-            aligned_ayahs_output.append({
-                "ayah_number": ayah_num,
-                "text_uthmani": canonical_text,
-                "start_ms": ayah_start_ms,
-                "end_ms": ayah_end_ms,
-                "duration_ms": ayah_duration_ms,
+            return {
+                "ayah_number": a_num,
+                "text_uthmani": task["canonical_text"],
+                "start_ms": a_start_ms,
+                "end_ms": a_end_ms,
+                "duration_ms": a_dur_ms,
                 "word_count": len(reconciled_words),
                 "words": reconciled_words
-            })
+            }
 
-            progress_val = part_progress_base + int((current_ayah_idx + 1) / total_ayahs * (70 / total_parts))
-            notify(
-                "ayah_aligned",
-                min(95, progress_val),
-                f"Aligned Ayah {ayah_num}/{total_ayahs} ({len(reconciled_words)} words)",
-                {"current_ayah": ayah_num, "total_ayahs": total_ayahs}
-            )
+        part_aligned_ayahs = []
+        with ThreadPoolExecutor(max_workers=NUM_WORKERS) as executor:
+            align_futures = {executor.submit(align_single_ayah, task): task["ayah_number"] for task in ayah_tasks_for_part}
+            aligned_count = 0
+            for fut in as_completed(align_futures):
+                res = fut.result()
+                part_aligned_ayahs.append(res)
+                aligned_count += 1
+                pct = part_progress_base + 25 + int((aligned_count / max(1, total_ayahs_in_part)) * 43)
+                notify(
+                    "ayah_aligned",
+                    min(95, pct),
+                    f"Aligned Ayah {res['ayah_number']}/{total_ayahs} ({res['word_count']} words)",
+                    {"current_ayah": res["ayah_number"], "total_ayahs": total_ayahs}
+                )
 
-            current_ayah_idx += 1
+        # Sort by ayah_number to preserve exact Quranic order
+        part_aligned_ayahs.sort(key=lambda x: x["ayah_number"])
+        aligned_ayahs_output.extend(part_aligned_ayahs)
 
     # Final wrap-up
     notify("complete", 100, "Alignment complete! Ready for karaoke preview and export.")
@@ -655,7 +778,7 @@ def run_alignment_pipeline(
         "surah_name_en": surah_data["surah_name_en"],
         "total_duration_ms": int(round(total_audio_duration_sec * 1000)),
         "parts_processed": total_parts,
-        "model_used": "tarteel-ai/whisper-base-ar-quran + stable-ts",
+        "model_used": "tarteel-ai/whisper-base-ar-quran (CTranslate2 INT8 Multi-Core)",
         "preamble": preamble_meta,
         "ayahs": aligned_ayahs_output
     }

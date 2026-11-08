@@ -18,6 +18,8 @@ dependencies = [
     "accelerate>=0.28.0",
     "torch>=2.2.0",
     "torchaudio>=2.2.0",
+    "faster-whisper>=1.0.0",
+    "ctranslate2>=4.0.0",
     "numpy>=1.26.0,<2.0.0",
 ]
 
