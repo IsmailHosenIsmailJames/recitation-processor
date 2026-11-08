@@ -27,6 +27,13 @@ class CPUConfigManager:
 
     def _detect_cpu_model(self) -> str:
         """Extracts human-readable CPU model string."""
+        if platform.system() == "Darwin":
+            try:
+                out = subprocess.check_output(["sysctl", "-n", "machdep.cpu.brand_string"], text=True).strip()
+                if out:
+                    return out
+            except Exception:
+                pass
         try:
             if os.path.exists("/proc/cpuinfo"):
                 with open("/proc/cpuinfo", "r") as f:
@@ -39,14 +46,22 @@ class CPUConfigManager:
 
     def recompute_workers(self):
         """Calculates optimal worker count and threads per worker based on active_threads."""
-        # Allocate up to 4 parallel workers, balancing threads across workers
-        self.num_workers = max(1, min(4, self.active_threads // 2 if self.active_threads >= 4 else 1))
+        # Scale parallel workers with active_threads (allocating 2 threads per worker for vectorization)
+        # Examples:
+        #   2 threads  -> 1 worker x 2 threads
+        #   4 threads  -> 2 workers x 2 threads
+        #   6 threads  -> 3 workers x 2 threads
+        #   8 threads  -> 4 workers x 2 threads
+        #  10 threads  -> 5 workers x 2 threads (Apple M4 10-core 100% capacity)
+        #  12 threads  -> 6 workers x 2 threads (Turbo Max 12-thread capacity)
+        self.num_workers = max(1, min(8, self.active_threads // 2 if self.active_threads >= 4 else 1))
         self.threads_per_worker = max(1, self.active_threads // self.num_workers)
-        logger.info(f"CPU Config updated: {self.active_threads} threads allocated ({self.num_workers} workers x {self.threads_per_worker} threads)")
+        logger.info(f"CPU Config updated: {self.active_threads} threads allocated ({self.num_workers} parallel workers x {self.threads_per_worker} threads)")
 
     def set_threads(self, threads: int) -> Dict[str, Any]:
         """Sets the desired thread count to consume."""
-        self.active_threads = max(1, min(self.logical_threads, int(threads)))
+        max_threads = max(16, self.logical_threads)
+        self.active_threads = max(1, min(max_threads, int(threads)))
         self.recompute_workers()
         return self.get_info()
 
@@ -88,9 +103,9 @@ def get_device_info():
         logger.info(f"🚀 Using CUDA acceleration on {gpu_name} (float16)")
     elif hasattr(torch.backends, "mps") and torch.backends.mps.is_available():
         device = "mps"
-        dtype = torch.float32
-        compute_type = "float32"
-        logger.info("🍎 Using Apple Silicon MPS acceleration (float32)")
+        dtype = torch.float16
+        compute_type = "float16"
+        logger.info("🍎 Using Apple Silicon MPS acceleration (float16)")
     else:
         device = "cpu"
         dtype = torch.float32
@@ -100,6 +115,14 @@ def get_device_info():
     return device, dtype, compute_type
 
 DEVICE, TORCH_DTYPE, COMPUTE_TYPE = get_device_info()
+
+def is_apple_silicon() -> bool:
+    """Checks if running on Apple Silicon (macOS ARM64)."""
+    return platform.system() == "Darwin" and platform.machine() == "arm64"
+
+def get_default_model_choice() -> str:
+    """Returns recommended default model: tarteel-base (official, ultra-stable, zero-hallucination)."""
+    return "tarteel-base"
 
 # Global CPU Configuration instance
 CPU_CONFIG = CPUConfigManager()

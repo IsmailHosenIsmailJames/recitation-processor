@@ -128,10 +128,39 @@ SURAH_METADATA = [
     {"number": 114, "name_ar": "الناس", "name_en": "An-Nas", "ayah_count": 6}
 ]
 
-# Arabic diacritics pattern for normalization
+# Arabic diacritics and Quranic annotations pattern for normalization
 ARABIC_DIACRITICS = re.compile(
-    r"[\u0610-\u061A\u064B-\u065F\u0670\u06D6-\u06DC\u06DF-\u06E8\u06EA-\u06ED]"
+    r"[\u0610-\u061A\u064B-\u065F\u0670\u06D6-\u06ED]"
 )
+
+# Quranic stop marks, section marks, and annotations that should not form standalone words
+WAQF_AND_ANNOTATION_CHARS = set("ۖۗۘۙۚۛۜ۞\u06D6\u06D7\u06D8\u06D9\u06DA\u06DB\u06DC\u06DD\u06DE")
+
+def tokenize_uthmani_words(raw_text: str) -> List[str]:
+    """
+    Tokenizes canonical Uthmani text into individual spoken words.
+    Attaches floating Waqf marks (ۚ, ۖ, ۗ, etc.) to the preceding word,
+    and attaches prefix marks (like ۞) to the following word.
+    Ensures that non-spoken symbols never become independent word tokens.
+    """
+    raw_tokens = raw_text.split()
+    merged: List[str] = []
+    
+    for token in raw_tokens:
+        is_annotation = all(ch in WAQF_AND_ANNOTATION_CHARS for ch in token)
+        if is_annotation:
+            if token == "۞" or not merged:
+                merged.append(token)
+            else:
+                merged[-1] = f"{merged[-1]} {token}"
+        else:
+            if merged and all(ch in WAQF_AND_ANNOTATION_CHARS for ch in merged[-1]):
+                prefix = merged.pop()
+                merged.append(f"{prefix} {token}")
+            else:
+                merged.append(token)
+                
+    return merged
 
 def normalize_arabic(text: str) -> str:
     """
@@ -204,7 +233,7 @@ def fetch_surah_from_api(surah_number: int) -> Dict[str, Any]:
             "number_in_surah": num,
             "text_uthmani": raw_text,
             "normalized_text": normalize_arabic(raw_text),
-            "words": raw_text.split()
+            "words": tokenize_uthmani_words(raw_text)
         })
 
     surah_obj = {
@@ -226,7 +255,11 @@ def get_surah_data(surah_number: int) -> Dict[str, Any]:
     cache = _load_cache()
     key = str(surah_number)
     if key in cache:
-        return cache[key]
+        surah_obj = cache[key]
+        for a in surah_obj.get("ayahs", []):
+            if "text_uthmani" in a:
+                a["words"] = tokenize_uthmani_words(a["text_uthmani"])
+        return surah_obj
 
     # Fetch from API
     surah_obj = fetch_surah_from_api(surah_number)

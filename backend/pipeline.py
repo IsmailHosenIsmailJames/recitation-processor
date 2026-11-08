@@ -12,17 +12,44 @@ from rapidfuzz import fuzz
 
 from backend.device import (
     DEVICE, TORCH_DTYPE, COMPUTE_TYPE,
-    get_num_workers, get_threads_per_worker
+    get_num_workers, get_threads_per_worker,
+    get_default_model_choice, CPU_CONFIG
 )
 from backend.quran_data import normalize_arabic, get_surah_data
 from backend.audio_utils import get_audio_duration_sec
 
 logger = logging.getLogger(__name__)
 
+AVAILABLE_MODELS: Dict[str, Dict[str, Any]] = {
+    "tarteel-base": {
+        "id": "tarteel-base",
+        "name": "Tarteel Base (Official SOTA • 100% Stable)",
+        "hf_repo": "tarteel-ai/whisper-base-ar-quran",
+        "params": "74M",
+        "ram_estimate_gb": 0.15,
+        "badge": "Recommended • Production SOTA",
+        "description": "74M params • Official Tarteel Production Model • Zero Hallucinations • ~150 MB RAM",
+        "recommended": True,
+        "speed_estimate": "30×–50× Real Time on Apple M4"
+    },
+    "tarteel-large-v3": {
+        "id": "tarteel-large-v3",
+        "name": "Tarteel Large-v3 (Community Experimental)",
+        "hf_repo": "ijyad/whisper-large-v3-Tarteel",
+        "params": "1.55B",
+        "ram_estimate_gb": 3.1,
+        "badge": "Experimental (High WER)",
+        "description": "1.55B params • Experimental 5k-step fine-tune (48% WER) • High Memory • Prone to hallucinations",
+        "recommended": False,
+        "speed_estimate": "1×–3× Real Time on CPU"
+    }
+}
+
 # Global singletons for loaded models to avoid re-allocating memory
 _VAD_MODEL = None
 _VAD_UTILS = None
 _WHISPER_STABLE_MODEL = None
+_CURRENT_MODEL_NAME: Optional[str] = None
 
 @numba.njit
 def needleman_wunsch_dp(sim_matrix: np.ndarray, gap_penalty: float = -0.5) -> np.ndarray:
@@ -107,62 +134,249 @@ def get_vad_model():
             logger.info("Silero VAD loaded via torch.hub.")
     return _VAD_MODEL, _VAD_UTILS
 
-def get_alignment_model():
+class UnifiedWhisperWrapper:
+    """
+    Standardizes interface across CTranslate2 (faster-whisper) and PyTorch (WhisperHF).
+    Ensures .transcribe_original() and .align() work uniformly across all pipeline stages.
+    """
+    def __init__(self, model, model_type="faster", model_name="tarteel-large-v3"):
+        self._model = model
+        self.model_type = model_type
+        self.model_name = model_name
+
+    def transcribe_original(self, audio, **kwargs):
+        if self.model_type == "faster":
+            return self._model.transcribe_original(audio, **kwargs)
+        else:
+            hf_kwargs = kwargs.copy()
+            hf_kwargs.pop("condition_on_previous_text", None)
+            res = self._model.transcribe(audio, **hf_kwargs)
+            return getattr(res, "segments", []), None
+
+    def align(self, audio, text, language="ar", **kwargs):
+        return self._model.align(audio, text, language=language, **kwargs)
+
+    def __getattr__(self, name):
+        return getattr(self._model, name)
+
+
+def _load_tarteel_large_v3() -> UnifiedWhisperWrapper:
+    """
+    Loads ijyad/whisper-large-v3-Tarteel (1.55B parameters).
+    Prioritizes Apple Silicon Metal (MPS) Float16 / CUDA acceleration.
+    """
+    import stable_whisper
+    project_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    ct2_large_path = os.path.join(project_root, "models", "tarteel_large_v3_ct2_float16")
+    if not os.path.exists(ct2_large_path):
+        ct2_large_path = os.path.join(project_root, "models", "tarteel_large_v3_ct2_int8")
+
+    if os.path.exists(ct2_large_path):
+        ct2_device = "cpu" if DEVICE == "mps" else DEVICE
+        ct2_compute_type = "int8" if ct2_device == "cpu" else COMPUTE_TYPE
+        workers = get_num_workers()
+        threads = get_threads_per_worker()
+        logger.info(f"Loading {ct2_large_path} via faster-whisper on device='{ct2_device}', compute_type='{ct2_compute_type}', workers={workers}, threads={threads}...")
+        try:
+            m = stable_whisper.load_faster_whisper(
+                ct2_large_path,
+                device=ct2_device,
+                compute_type=ct2_compute_type,
+                cpu_threads=threads,
+                num_workers=workers
+            )
+            return UnifiedWhisperWrapper(m, model_type="faster", model_name="tarteel-large-v3")
+        except Exception as e:
+            logger.warning(f"Failed loading CT2 large-v3 ({e}). Retrying with HuggingFace PyTorch pipeline...")
+
+    local_hf_dir = os.path.join(project_root, "models", "whisper_large_v3_tarteel")
+    if os.path.exists(local_hf_dir) and os.path.exists(os.path.join(local_hf_dir, "model.safetensors.index.json")):
+        hf_model_id = local_hf_dir
+        logger.info(f"Using local Hugging Face model directory: {hf_model_id}")
+    else:
+        hf_model_id = "ijyad/whisper-large-v3-Tarteel"
+
+    hf_device = "mps" if DEVICE == "mps" else ("cuda" if DEVICE == "cuda" else "cpu")
+    logger.info(f"Loading {hf_model_id} (1.55B params) on {hf_device} (TORCH_DTYPE={TORCH_DTYPE})...")
+    try:
+        from transformers import AutoModelForSpeechSeq2Seq, AutoProcessor, pipeline
+
+        dtype = TORCH_DTYPE if hf_device in ("mps", "cuda") else torch.float32
+        model = AutoModelForSpeechSeq2Seq.from_pretrained(
+            hf_model_id,
+            torch_dtype=dtype,
+            low_cpu_mem_usage=True,
+            use_safetensors=True
+        ).to(hf_device)
+
+        processor = AutoProcessor.from_pretrained(hf_model_id)
+        pipe = pipeline(
+            task="automatic-speech-recognition",
+            model=model,
+            tokenizer=processor.tokenizer,
+            feature_extractor=processor.feature_extractor,
+            max_new_tokens=128,
+            chunk_length_s=30,
+            torch_dtype=dtype,
+            device=hf_device
+        )
+        m = stable_whisper.load_hf_whisper(
+            hf_model_id,
+            device=hf_device,
+            pipeline=pipe
+        )
+        logger.info(f"Successfully loaded {hf_model_id} on {hf_device} (dtype={dtype}).")
+        return UnifiedWhisperWrapper(m, model_type="hf", model_name="tarteel-large-v3")
+    except Exception as e:
+        logger.error(f"Failed to load {hf_model_id} on {hf_device}: {e}. Retrying with base fallback...", exc_info=True)
+        return _load_tarteel_base()
+
+
+def _load_tarteel_base() -> UnifiedWhisperWrapper:
     """
     Lazy-loads tarteel-ai/whisper-base-ar-quran wrapped with stable-ts and CTranslate2.
     Uses multi-worker INT8 parallel execution across CPU threads.
     """
-    global _WHISPER_STABLE_MODEL
-    if _WHISPER_STABLE_MODEL is None:
-        import stable_whisper
+    import stable_whisper
 
-        project_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        ct2_local_path = os.path.join(project_root, "models", "tarteel_whisper_ct2_int8")
+    project_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    ct2_local_path = os.path.join(project_root, "models", "tarteel_base_ct2_int8")
+    if not os.path.exists(ct2_local_path):
+        legacy_path = os.path.join(project_root, "models", "tarteel_whisper_ct2_int8")
+        if os.path.exists(legacy_path):
+            ct2_local_path = legacy_path
 
-        if not os.path.exists(ct2_local_path):
-            logger.info("Local CT2 model not found. Converting tarteel-ai/whisper-base-ar-quran to INT8...")
-            try:
-                os.makedirs(os.path.dirname(ct2_local_path), exist_ok=True)
-                cmd = [
-                    "ct2-transformers-converter",
-                    "--model", "tarteel-ai/whisper-base-ar-quran",
-                    "--output_dir", ct2_local_path,
-                    "--quantization", "int8",
-                    "--low_cpu_mem_usage",
-                    "--force"
-                ]
-                subprocess.run(cmd, check=True)
-                logger.info("Successfully converted model to CTranslate2 INT8 format.")
-            except Exception as e:
-                logger.warning(f"Could not convert local CT2 model: {e}. Falling back to standard model path.")
-                ct2_local_path = "Systran/faster-whisper-base"
-
-        model_target = ct2_local_path if os.path.exists(ct2_local_path) else "base"
-        ct2_device = "cpu" if DEVICE == "mps" else DEVICE
-        ct2_compute_type = "int8" if DEVICE == "cpu" else COMPUTE_TYPE
-        workers = get_num_workers()
-        threads = get_threads_per_worker()
-
-        logger.info(f"Loading {model_target} via faster-whisper on device='{ct2_device}', compute_type='{ct2_compute_type}', workers={workers}, threads={threads}...")
+    if not os.path.exists(ct2_local_path):
+        logger.info("Local CT2 model not found. Converting tarteel-ai/whisper-base-ar-quran to INT8...")
         try:
-            _WHISPER_STABLE_MODEL = stable_whisper.load_faster_whisper(
-                model_target,
-                device=ct2_device,
-                compute_type=ct2_compute_type,
-                cpu_threads=threads,
-                num_workers=workers
-            )
-            logger.info(f"Successfully loaded faster-whisper model ({model_target}) with {workers} parallel workers.")
+            os.makedirs(os.path.dirname(ct2_local_path), exist_ok=True)
+            cmd = [
+                "ct2-transformers-converter",
+                "--model", "tarteel-ai/whisper-base-ar-quran",
+                "--output_dir", ct2_local_path,
+                "--quantization", "int8",
+                "--low_cpu_mem_usage",
+                "--force"
+            ]
+            subprocess.run(cmd, check=True)
+            logger.info("Successfully converted model to CTranslate2 INT8 format.")
         except Exception as e:
-            logger.warning(f"Failed loading faster-whisper model ({e}). Retrying with base fallback...")
-            _WHISPER_STABLE_MODEL = stable_whisper.load_faster_whisper(
-                "base",
-                device=ct2_device,
-                compute_type=ct2_compute_type,
-                cpu_threads=threads,
-                num_workers=workers
-            )
+            logger.warning(f"Could not convert local CT2 model: {e}. Falling back to standard model path.")
+            ct2_local_path = "Systran/faster-whisper-base"
+
+    model_target = ct2_local_path if os.path.exists(ct2_local_path) else "base"
+    ct2_device = "cpu" if DEVICE == "mps" else DEVICE
+    ct2_compute_type = "int8" if ct2_device == "cpu" else COMPUTE_TYPE
+    workers = get_num_workers()
+    threads = get_threads_per_worker()
+
+    logger.info(f"Loading {model_target} via faster-whisper on device='{ct2_device}', compute_type='{ct2_compute_type}', workers={workers}, threads={threads}...")
+    try:
+        m = stable_whisper.load_faster_whisper(
+            model_target,
+            device=ct2_device,
+            compute_type=ct2_compute_type,
+            cpu_threads=threads,
+            num_workers=workers
+        )
+        logger.info(f"Successfully loaded faster-whisper model ({model_target}) with {workers} parallel workers.")
+        return UnifiedWhisperWrapper(m, model_type="faster", model_name="tarteel-base")
+    except Exception as e:
+        logger.warning(f"Failed loading faster-whisper model ({e}). Retrying with base fallback...")
+        m = stable_whisper.load_faster_whisper(
+            "base",
+            device=ct2_device,
+            compute_type=ct2_compute_type,
+            cpu_threads=threads,
+            num_workers=workers
+        )
+        return UnifiedWhisperWrapper(m, model_type="faster", model_name="tarteel-base")
+
+
+_CURRENT_MODEL_NAME: Optional[str] = None
+_WHISPER_STABLE_MODEL: Optional[UnifiedWhisperWrapper] = None
+_CURRENT_WORKERS: Optional[int] = None
+
+def invalidate_model_cache():
+    """Frees cached model so changes in worker/thread allocation take effect immediately."""
+    global _CURRENT_MODEL_NAME, _WHISPER_STABLE_MODEL, _CURRENT_WORKERS
+    _WHISPER_STABLE_MODEL = None
+    _CURRENT_MODEL_NAME = None
+    _CURRENT_WORKERS = None
+    import gc
+    gc.collect()
+    if hasattr(torch, "mps") and torch.backends.mps.is_available():
+        try:
+            torch.mps.empty_cache()
+            logger.info("Cleared Apple Silicon MPS cache.")
+        except Exception as e:
+            logger.warning(f"Error clearing MPS cache: {e}")
+    if torch.cuda.is_available():
+        try:
+            torch.cuda.empty_cache()
+        except Exception:
+            pass
+
+def get_alignment_model(model_name: str = "tarteel-large-v3"):
+    """
+    Lazy-loads and caches the requested model ('tarteel-large-v3' or 'tarteel-base').
+    When switching models or worker pool sizes, frees previous model memory and clears cache.
+    """
+    global _CURRENT_MODEL_NAME, _WHISPER_STABLE_MODEL, _CURRENT_WORKERS
+
+    req_name = "tarteel-large-v3" if ("large" in (model_name or "").lower()) else "tarteel-base"
+    active_workers = get_num_workers()
+
+    if _WHISPER_STABLE_MODEL is not None and _CURRENT_MODEL_NAME == req_name and _CURRENT_WORKERS == active_workers:
+        return _WHISPER_STABLE_MODEL
+
+    if _WHISPER_STABLE_MODEL is not None:
+        logger.info(f"Reloading model: releasing '{_CURRENT_MODEL_NAME}' to initialize '{req_name}' with {active_workers} workers...")
+        _WHISPER_STABLE_MODEL = None
+        import gc
+        gc.collect()
+        if hasattr(torch, "mps") and torch.backends.mps.is_available():
+            try:
+                torch.mps.empty_cache()
+                logger.info("Cleared Apple Silicon MPS cache.")
+            except Exception as e:
+                logger.warning(f"Error clearing MPS cache: {e}")
+        if torch.cuda.is_available():
+            try:
+                torch.cuda.empty_cache()
+            except Exception:
+                pass
+
+    logger.info(f"Initializing alignment model: '{req_name}' with {active_workers} parallel workers...")
+    if req_name == "tarteel-large-v3":
+        _WHISPER_STABLE_MODEL = _load_tarteel_large_v3()
+    else:
+        _WHISPER_STABLE_MODEL = _load_tarteel_base()
+
+    _CURRENT_MODEL_NAME = req_name
+    _CURRENT_WORKERS = active_workers
     return _WHISPER_STABLE_MODEL
+
+
+def get_models_info() -> Dict[str, Any]:
+    """Returns available models catalog, active model, and hardware recommendation."""
+    rec = get_default_model_choice()
+    info = CPU_CONFIG.get_info()
+    models_list = []
+    for m_id, m_meta in AVAILABLE_MODELS.items():
+        m_copy = m_meta.copy()
+        m_copy["recommended"] = (m_id == rec)
+        models_list.append(m_copy)
+
+    return {
+        "models": models_list,
+        "active_model": _CURRENT_MODEL_NAME or rec,
+        "recommended_model": rec,
+        "hardware_recommendation": rec,
+        "device": DEVICE,
+        "compute_type": COMPUTE_TYPE,
+        "device_name": info.get("cpu_model", "Apple Silicon")
+    }
 
 def trim_trailing_silence_rms(
     audio_np: np.ndarray,
@@ -237,6 +451,7 @@ def reconcile_word_segments(
         return reconciled
 
     segs = [{"start_ms": float(s["start_ms"]), "end_ms": float(s["end_ms"])} for s in detected_segments]
+    segs.sort(key=lambda s: s["start_ms"])
 
     while len(segs) > num_expected:
         min_gap = float("inf")
@@ -268,28 +483,27 @@ def reconcile_word_segments(
         seg2 = {"start_ms": mid, "end_ms": target["end_ms"]}
         segs = segs[:split_idx] + [seg1, seg2] + segs[split_idx + 1 :]
 
-    for i in range(len(segs)):
-        if i == 0:
-            segs[i]["start_ms"] = max(ayah_start_ms, segs[i]["start_ms"])
-        else:
-            if segs[i]["start_ms"] < segs[i - 1]["end_ms"]:
-                segs[i]["start_ms"] = segs[i - 1]["end_ms"]
-        if segs[i]["end_ms"] <= segs[i]["start_ms"]:
-            segs[i]["end_ms"] = segs[i]["start_ms"] + 50.0
+    # Strictly monotonic proportional distribution inside [ayah_start_ms, ayah_end_ms]
+    raw_durations = [max(50.0, s["end_ms"] - s["start_ms"]) for s in segs]
+    total_raw_dur = sum(raw_durations)
+    available_span = max(float(num_expected * 60), float(ayah_end_ms - ayah_start_ms))
+    scale_factor = available_span / total_raw_dur if total_raw_dur > 0 else 1.0
 
-    if segs[-1]["end_ms"] > ayah_end_ms:
-        segs[-1]["end_ms"] = ayah_end_ms
-        if segs[-1]["start_ms"] >= segs[-1]["end_ms"]:
-            segs[-1]["start_ms"] = max(ayah_start_ms, segs[-1]["end_ms"] - 50.0)
-
+    curr_t = float(ayah_start_ms)
     result = []
     for i, word in enumerate(expected_words):
+        w_dur = raw_durations[i] * scale_factor
+        w_start = curr_t
+        w_end = curr_t + w_dur
+        curr_t = w_end
         result.append({
             "word_index": i + 1,
             "text_uthmani": word,
-            "start_ms": int(round(segs[i]["start_ms"])),
-            "end_ms": int(round(segs[i]["end_ms"]))
+            "start_ms": int(round(w_start)),
+            "end_ms": int(round(w_end))
         })
+    if result:
+        result[-1]["end_ms"] = ayah_end_ms
 
     return result
 
@@ -323,7 +537,8 @@ def run_alignment_pipeline(
     start_ayah: int = 1,
     end_ayah: Optional[int] = None,
     expect_istiadha: bool = True,
-    expect_basmala: bool = True
+    expect_basmala: bool = True,
+    model_choice: str = "tarteel-large-v3"
 ) -> Dict[str, Any]:
     """
     Executes the Global Dynamic Programming Forced Alignment Architecture:
@@ -360,8 +575,10 @@ def run_alignment_pipeline(
     if audio_np.ndim > 1:
         audio_np = audio_np.mean(axis=1)
 
-    notify("model_load", 10, "Loading Tarteel Whisper CTranslate2 INT8 model...")
-    whisper_model = get_alignment_model()
+    req_model = "tarteel-large-v3" if ("large" in (model_choice or "").lower()) else "tarteel-base"
+    model_info = AVAILABLE_MODELS.get(req_model, AVAILABLE_MODELS["tarteel-large-v3"])
+    notify("model_load", 10, f"Loading {model_info['name']} ({model_info['params']}) on {DEVICE.upper()} ({COMPUTE_TYPE})...")
+    whisper_model = get_alignment_model(req_model)
 
     # Pre-warm numba DP functions
     dummy_sim = np.eye(2, dtype=np.float32)
@@ -441,19 +658,63 @@ def run_alignment_pipeline(
             logger.warning(f"Error inspecting preambles: {e}")
 
     # Stage 2: Transcribe Full Recitation Audio with faster-whisper
-    total_parts = len(parts_meta)
     all_transcribed_words = []
     num_workers = get_num_workers()
 
-    notify("transcribe_start", 20, f"Transcribing audio stream across {num_workers} CPU worker threads...")
+    parallel_tasks = []
+    if len(parts_meta) > 1:
+        # User explicitly specified split points in Web Studio
+        for p in parts_meta:
+            s_sec = float(p["start_sec"])
+            e_sec = float(p["end_sec"])
+            s_idx = int(s_sec * sr)
+            e_idx = int(e_sec * sr)
+            parallel_tasks.append({
+                "part_index": p["part_index"],
+                "start_sec": s_sec,
+                "end_sec": e_sec,
+                "audio": audio_np[s_idx:e_idx] if s_idx < len(audio_np) else p["part_file"]
+            })
+    else:
+        # Auto-partition audio into parallel chunks matching allocated worker threads
+        # Ensures 100% CPU multi-core utilization instead of stalling on a single thread
+        chunk_count = min(num_workers, max(2, int(total_audio_duration_sec // 45.0))) if total_audio_duration_sec > 45.0 else 1
+        if chunk_count > 1:
+            step = total_audio_duration_sec / chunk_count
+            overlap = 1.0  # 1.0s overlap to avoid cutting words at boundaries
+            for i in range(chunk_count):
+                s_sec = max(0.0, i * step - (overlap if i > 0 else 0.0))
+                e_sec = min(total_audio_duration_sec, (i + 1) * step + (overlap if i < chunk_count - 1 else 0.0))
+                s_idx = int(s_sec * sr)
+                e_idx = int(e_sec * sr)
+                parallel_tasks.append({
+                    "part_index": i + 1,
+                    "start_sec": s_sec,
+                    "end_sec": e_sec,
+                    "audio": audio_np[s_idx:e_idx]
+                })
+        else:
+            parallel_tasks.append({
+                "part_index": 1,
+                "start_sec": 0.0,
+                "end_sec": total_audio_duration_sec,
+                "audio": audio_np
+            })
 
-    def transcribe_part_task(p):
-        p_file = p["part_file"]
-        p_offset = p["start_sec"]
+    total_chunks = len(parallel_tasks)
+    notify(
+        "transcribe_start",
+        20,
+        f"Transcribing audio stream across {total_chunks} parallel workers ({num_workers} threads allocated)..."
+    )
+
+    def transcribe_chunk_task(task):
+        t_audio = task["audio"]
+        t_offset = task["start_sec"]
         words_out = []
         try:
             segs, _ = whisper_model.transcribe_original(
-                p_file,
+                t_audio,
                 language="ar",
                 word_timestamps=True,
                 condition_on_previous_text=False
@@ -461,22 +722,32 @@ def run_alignment_pipeline(
             for s in segs:
                 if hasattr(s, "words") and s.words:
                     for w in s.words:
-                        g_start = round(w.start + p_offset, 3)
-                        g_end = round(w.end + p_offset, 3)
+                        g_start = round(w.start + t_offset, 3)
+                        g_end = round(w.end + t_offset, 3)
                         words_out.append({
                             "word": w.word.strip(),
                             "start": g_start,
                             "end": g_end
                         })
         except Exception as e:
-            logger.error(f"Error transcribing part {p_file}: {e}")
-        return p["part_index"], words_out
+            logger.error(f"Error transcribing chunk {task['part_index']}: {e}")
+        return task["part_index"], words_out
 
-    with ThreadPoolExecutor(max_workers=min(num_workers, total_parts)) as executor:
-        part_futures = [executor.submit(transcribe_part_task, p) for p in parts_meta]
-        part_results = []
-        for fut in as_completed(part_futures):
-            part_results.append(fut.result())
+    part_results = []
+    completed_chunks = 0
+    with ThreadPoolExecutor(max_workers=min(num_workers, total_chunks)) as executor:
+        futures = {executor.submit(transcribe_chunk_task, t): t for t in parallel_tasks}
+        for fut in as_completed(futures):
+            res = fut.result()
+            part_results.append(res)
+            completed_chunks += 1
+            pct = 20 + int((completed_chunks / total_chunks) * 24)
+            notify(
+                "transcribing",
+                min(44, pct),
+                f"Transcribing audio stream: Chunk {completed_chunks}/{total_chunks} completed...",
+                extra={"completed_chunks": completed_chunks, "total_chunks": total_chunks}
+            )
 
     # Sort parts by part_index and merge words
     part_results.sort(key=lambda x: x[0])
@@ -486,7 +757,7 @@ def run_alignment_pipeline(
             if w["end"] <= rec_offset_sec:
                 continue
             # Deduplicate any overlap across parts
-            if all_transcribed_words and w["start"] < all_transcribed_words[-1]["end"] - 1.5:
+            if all_transcribed_words and w["start"] < all_transcribed_words[-1]["end"] - 0.8:
                 continue
             all_transcribed_words.append(w)
 
@@ -572,16 +843,48 @@ def run_alignment_pipeline(
         m_words = ayah_matched_words[a_num]
         exp_words = a["words"]
         canon_text = a["text_uthmani"]
+        exp_count = max(1, len(exp_words))
 
+        # Expected duration bounds: typical Quranic recitation rate is 0.4s - 2.8s per word
+        min_expected_dur = max(1.5, exp_count * 0.40)
+        max_expected_dur = max(4.0, exp_count * 2.80)
+
+        # Filter outliers from matched words:
+        # 1. Reject words occurring before prev_boundary_sec
+        # 2. Cluster words; break if inter-word pause exceeds 4.0 seconds (e.g. outlier jump across ayahs)
+        valid_words = []
         if m_words:
-            raw_s = m_words[0]["start"]
-            raw_e = m_words[-1]["end"]
+            forward_words = [w for w in m_words if w["end"] >= prev_boundary_sec - 1.0]
+            if forward_words:
+                clusters = [[forward_words[0]]]
+                for w in forward_words[1:]:
+                    if w["start"] - clusters[-1][-1]["end"] < 4.0:
+                        clusters[-1].append(w)
+                    else:
+                        clusters.append([w])
+                # Pick the cluster with the highest word count
+                best_cluster = max(clusters, key=len)
+                valid_words = best_cluster
+
+        if valid_words:
+            raw_s = valid_words[0]["start"]
+            raw_e = valid_words[-1]["end"]
+            # Guard against outliers stretching duration beyond plausibility
+            if raw_e - raw_s > max_expected_dur:
+                raw_e = raw_s + max_expected_dur
         else:
             raw_s = prev_boundary_sec
-            raw_e = prev_boundary_sec + 5.0
+            raw_e = prev_boundary_sec + (exp_count * 1.0)
 
-        a_start_sec = max(prev_boundary_sec, raw_s - 0.15)
-        a_end_sec = max(a_start_sec + 0.5, raw_e + 0.15)
+        a_start_sec = max(prev_boundary_sec, raw_s - 0.20)
+        a_end_sec = max(a_start_sec + min_expected_dur, min(raw_e + 0.20, a_start_sec + max_expected_dur))
+
+        # On the final Ayah, cover the recitation to its natural conclusion
+        if idx == len(canonical_ayahs) - 1:
+            a_end_sec = min(total_audio_duration_sec, max(a_end_sec, total_audio_duration_sec - 0.5))
+        else:
+            a_end_sec = min(total_audio_duration_sec - 1.0, a_end_sec)
+
         prev_boundary_sec = a_end_sec
 
         ayah_tasks.append({
@@ -662,8 +965,11 @@ def run_alignment_pipeline(
         "end_ayah": end_a,
         "is_partial": (start_a > 1 or end_a < surah_total_ayahs),
         "total_duration_ms": int(round(total_audio_duration_sec * 1000)),
-        "parts_processed": total_parts,
-        "model_used": "tarteel-ai/whisper-base-ar-quran (CTranslate2 INT8 Multi-Core)",
+        "parts_processed": total_chunks,
+        "model_used": f"{model_info['hf_repo']} ({model_info['name']})",
+        "model_choice": req_model,
+        "device": DEVICE,
+        "compute_type": COMPUTE_TYPE,
         "preamble": preamble_meta,
         "ayahs": aligned_ayahs_output
     }

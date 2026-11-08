@@ -31,6 +31,28 @@ export interface HardwareInfo {
   compute_type: string;
 }
 
+export interface ModelInfo {
+  id: string;
+  name: string;
+  hf_repo: string;
+  params: string;
+  ram_estimate_gb: number;
+  badge: string;
+  description: string;
+  recommended: boolean;
+  speed_estimate: string;
+}
+
+export interface ModelsResponse {
+  models: ModelInfo[];
+  active_model: string;
+  recommended_model: string;
+  hardware_recommendation: string;
+  device: string;
+  compute_type: string;
+  device_name: string;
+}
+
 export interface UploadResponse {
   job_id: string;
   surah_number: number;
@@ -38,6 +60,7 @@ export interface UploadResponse {
   end_ayah?: number | null;
   has_istiadha: boolean;
   has_basmala: boolean;
+  model_choice?: string;
   filename: string;
   duration_sec: number;
   duration_formatted: string;
@@ -64,6 +87,7 @@ export interface AlignRequestPayload {
   has_basmala?: boolean;
   split_points: number[];
   recitation_start_sec?: number | null;
+  model_choice?: string;
 }
 
 export interface ProgressEventPayload {
@@ -84,6 +108,8 @@ export interface StudioState {
   isPartial: boolean;
   hasIstiadha: boolean;
   hasBasmala: boolean;
+  modelChoice: string;
+  modelsCatalog: ModelInfo[];
   audioDurationSec: number;
   audioDurationFormatted: string;
   audioUrl: string | null;

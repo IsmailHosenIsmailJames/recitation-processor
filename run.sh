@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
 set -e
 
-# Add ~/.local/bin to PATH for uv if needed
-export PATH="$HOME/.local/bin:$PATH"
+# Add Homebrew and ~/.local/bin to PATH
+export PATH="/opt/homebrew/bin:$HOME/.local/bin:$PATH"
 
-# Multi-core CPU vector optimization flags
-export CT2_FORCE_CPU_ISA="AVX2"
+# Multi-core CPU vector optimization flags (x86_64 only)
+if [ "$(uname -m)" = "x86_64" ]; then
+    export CT2_FORCE_CPU_ISA="AVX2"
+fi
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$SCRIPT_DIR"

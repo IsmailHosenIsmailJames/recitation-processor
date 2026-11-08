@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 set -e
 
+export PATH="/opt/homebrew/bin:$HOME/.local/bin:$PATH"
+
 echo "=========================================================="
 echo " Quran Audio Forced Aligner & Timestamp Studio - Setup"
 echo "=========================================================="

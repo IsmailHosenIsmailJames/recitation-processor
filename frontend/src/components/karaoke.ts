@@ -129,33 +129,58 @@ export function renderKaraokeAyahs(
   container.innerHTML = html;
 }
 
+let cleanupPreviousSync: (() => void) | null = null;
+
 export function setupKaraokeSync(
   audioEl: HTMLAudioElement,
   playBtn: HTMLButtonElement,
   currentTimeEl: HTMLElement,
   seekSlider: HTMLInputElement,
-  ayahs: AyahTimestamp[]
+  ayahs: AyahTimestamp[],
+  containerEl?: HTMLElement | null
 ): void {
+  // If an active cleanup function exists from a previous alignment result, unbind everything cleanly
+  if (cleanupPreviousSync) {
+    cleanupPreviousSync();
+    cleanupPreviousSync = null;
+  }
+
   let currentActiveWordEl: HTMLElement | null = null;
   let currentActiveAyahEl: HTMLElement | null = null;
+  const root = containerEl || document;
 
-  playBtn.addEventListener('click', () => {
+  const onPlayBtnClick = () => {
     if (audioEl.paused) {
       audioEl.play();
     } else {
       audioEl.pause();
     }
-  });
+  };
 
-  audioEl.addEventListener('play', () => {
+  const onAudioPlay = () => {
     playBtn.textContent = '❚❚';
-  });
+  };
 
-  audioEl.addEventListener('pause', () => {
+  const onAudioPause = () => {
     playBtn.textContent = '▶';
-  });
+  };
 
-  audioEl.addEventListener('timeupdate', () => {
+  const onAudioEnded = () => {
+    playBtn.textContent = '▶';
+    root.querySelectorAll('.word-active').forEach((el) => el.classList.remove('word-active'));
+    root.querySelectorAll('.ayah-active').forEach((el) => el.classList.remove('ayah-active'));
+    currentActiveWordEl = null;
+    currentActiveAyahEl = null;
+  };
+
+  const onSeekInput = (e: Event) => {
+    const target = e.target as HTMLInputElement;
+    if (audioEl.duration) {
+      audioEl.currentTime = (parseFloat(target.value) / 100) * audioEl.duration;
+    }
+  };
+
+  const onTimeUpdate = () => {
     const curSec = audioEl.currentTime;
     const curMs = curSec * 1000;
     currentTimeEl.textContent = formatTime(curSec);
@@ -164,7 +189,7 @@ export function setupKaraokeSync(
       seekSlider.value = String((curSec / audioEl.duration) * 100);
     }
 
-    // Find active Ayah
+    // 1. Locate active Ayah
     let activeAyah: AyahTimestamp | null = null;
     for (const a of ayahs) {
       if (curMs >= a.start_ms && curMs <= a.end_ms) {
@@ -173,27 +198,26 @@ export function setupKaraokeSync(
       }
     }
 
-    // Highlight active Ayah Card
+    // 2. Synchronize active Ayah card (guaranteeing strictly ONE active card)
+    let activeAyahCard: HTMLElement | null = null;
     if (activeAyah) {
-      const ayahCard = document.getElementById(`ayah-card-${activeAyah.ayah_number}`);
-      if (ayahCard && ayahCard !== currentActiveAyahEl) {
-        if (currentActiveAyahEl) currentActiveAyahEl.classList.remove('ayah-active');
-        ayahCard.classList.add('ayah-active');
-        currentActiveAyahEl = ayahCard;
-
-        // Auto-scroll into view smoothly
-        ayahCard.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-      }
-    } else {
-      if (currentActiveAyahEl) {
-        currentActiveAyahEl.classList.remove('ayah-active');
-        currentActiveAyahEl = null;
+      activeAyahCard = document.getElementById(`ayah-card-${activeAyah.ayah_number}`);
+      if (activeAyahCard && activeAyahCard !== currentActiveAyahEl) {
+        activeAyahCard.classList.add('ayah-active');
+        activeAyahCard.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
       }
     }
 
-    // Find active Word
+    root.querySelectorAll('.ayah-active').forEach((el) => {
+      if (el !== activeAyahCard) {
+        el.classList.remove('ayah-active');
+      }
+    });
+    currentActiveAyahEl = activeAyahCard;
+
+    // 3. Locate active Word
     let activeWordEl: HTMLElement | null = null;
-    if (activeAyah) {
+    if (activeAyah && activeAyah.words && activeAyah.words.length > 0) {
       for (const w of activeAyah.words) {
         if (curMs >= w.start_ms && curMs <= w.end_ms) {
           activeWordEl = document.getElementById(`word-${activeAyah.ayah_number}-${w.word_index}`);
@@ -202,25 +226,36 @@ export function setupKaraokeSync(
       }
     }
 
-    // Highlight active word
-    if (activeWordEl) {
-      if (activeWordEl !== currentActiveWordEl) {
-        if (currentActiveWordEl) currentActiveWordEl.classList.remove('word-active');
-        activeWordEl.classList.add('word-active');
-        currentActiveWordEl = activeWordEl;
-      }
-    } else {
-      if (currentActiveWordEl) {
-        currentActiveWordEl.classList.remove('word-active');
-        currentActiveWordEl = null;
-      }
+    // 4. Synchronize active Word highlight (guaranteeing strictly ONE active word across container)
+    if (activeWordEl && activeWordEl !== currentActiveWordEl) {
+      activeWordEl.classList.add('word-active');
     }
-  });
 
-  seekSlider.addEventListener('input', (e) => {
-    const target = e.target as HTMLInputElement;
-    if (audioEl.duration) {
-      audioEl.currentTime = (parseFloat(target.value) / 100) * audioEl.duration;
-    }
-  });
+    root.querySelectorAll('.word-active').forEach((el) => {
+      if (el !== activeWordEl) {
+        el.classList.remove('word-active');
+      }
+    });
+    currentActiveWordEl = activeWordEl;
+  };
+
+  playBtn.addEventListener('click', onPlayBtnClick);
+  audioEl.addEventListener('play', onAudioPlay);
+  audioEl.addEventListener('pause', onAudioPause);
+  audioEl.addEventListener('ended', onAudioEnded);
+  audioEl.addEventListener('timeupdate', onTimeUpdate);
+  seekSlider.addEventListener('input', onSeekInput);
+
+  cleanupPreviousSync = () => {
+    playBtn.removeEventListener('click', onPlayBtnClick);
+    audioEl.removeEventListener('play', onAudioPlay);
+    audioEl.removeEventListener('pause', onAudioPause);
+    audioEl.removeEventListener('ended', onAudioEnded);
+    audioEl.removeEventListener('timeupdate', onTimeUpdate);
+    seekSlider.removeEventListener('input', onSeekInput);
+    root.querySelectorAll('.word-active').forEach((el) => el.classList.remove('word-active'));
+    root.querySelectorAll('.ayah-active').forEach((el) => el.classList.remove('ayah-active'));
+    currentActiveWordEl = null;
+    currentActiveAyahEl = null;
+  };
 }

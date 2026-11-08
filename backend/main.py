@@ -12,7 +12,8 @@ from pydantic import BaseModel
 
 from backend.device import (
     DEVICE, TORCH_DTYPE, COMPUTE_TYPE,
-    get_cpu_config, get_num_workers, get_threads_per_worker
+    get_cpu_config, get_num_workers, get_threads_per_worker,
+    get_default_model_choice
 )
 from backend.quran_data import get_surah_list, get_surah_data
 from backend.audio_utils import (
@@ -23,7 +24,7 @@ from backend.audio_utils import (
     suggest_split_points,
     slice_audio_into_parts
 )
-from backend.pipeline import run_alignment_pipeline
+from backend.pipeline import run_alignment_pipeline, get_models_info, invalidate_model_cache
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
 logger = logging.getLogger("recitation_processor")
@@ -59,9 +60,15 @@ class AlignRequest(BaseModel):
     has_basmala: Optional[bool] = True
     split_points: List[float] = []
     recitation_start_sec: Optional[float] = None
+    model_choice: Optional[str] = None
 
 class HardwareConfigPayload(BaseModel):
     threads: int
+
+@app.get("/api/models")
+def api_models():
+    """Returns available models catalog, active model, and hardware recommendation."""
+    return get_models_info()
 
 @app.get("/api/health")
 def api_health():
@@ -97,6 +104,7 @@ def api_hardware_config(payload: HardwareConfigPayload):
     """Dynamically adjusts CPU thread and worker allocation from the UI."""
     config = get_cpu_config()
     updated = config.set_threads(payload.threads)
+    invalidate_model_cache()
     return updated
 
 @app.get("/api/surahs")
@@ -122,12 +130,13 @@ async def api_upload(
     start_ayah: int = Form(1),
     end_ayah: Optional[int] = Form(None),
     has_istiadha: bool = Form(True),
-    has_basmala: bool = Form(True)
+    has_basmala: bool = Form(True),
+    model_choice: Optional[str] = Form(None)
 ):
     """
     Step 1: Audio Upload & Normalization.
     Converts incoming audio to standard 16kHz mono PCM WAV.
-    Returns duration, formatted duration, and initial metadata.
+    Returns duration, formatted duration, model choice, and initial metadata.
     """
     if not (1 <= surah_number <= 114):
         raise HTTPException(status_code=400, detail="Invalid Surah number")
@@ -136,11 +145,12 @@ async def api_upload(
     job_dir = os.path.join(UPLOADS_DIR, job_id)
     os.makedirs(job_dir, exist_ok=True)
 
+    chosen_model = model_choice or get_default_model_choice()
     orig_ext = os.path.splitext(file.filename)[1].lower() or ".mp3"
     raw_path = os.path.join(job_dir, f"original{orig_ext}")
     normalized_path = os.path.join(job_dir, "normalized_16k.wav")
 
-    logger.info(f"Uploading file '{file.filename}' for Surah {surah_number} (Ayahs {start_ayah}-{end_ayah}) job {job_id}...")
+    logger.info(f"Uploading file '{file.filename}' for Surah {surah_number} (Ayahs {start_ayah}-{end_ayah}, model '{chosen_model}') job {job_id}...")
     with open(raw_path, "wb") as f:
         while chunk := await file.read(1024 * 1024):
             f.write(chunk)
@@ -161,6 +171,7 @@ async def api_upload(
         "end_ayah": end_ayah,
         "has_istiadha": has_istiadha,
         "has_basmala": has_basmala,
+        "model_choice": chosen_model,
         "normalized_wav": normalized_path,
         "raw_path": raw_path,
         "filename": file.filename,
@@ -169,7 +180,7 @@ async def api_upload(
         "status": "ready_for_splitting",
         "progress": 0,
         "stage": "idle",
-        "message": f"Audio normalized ({duration_str}). Ready for split confirmation.",
+        "message": f"Audio normalized ({duration_str}). Model: {chosen_model}.",
         "result": None,
         "events": asyncio.Queue()
     }
@@ -181,6 +192,7 @@ async def api_upload(
         "end_ayah": end_ayah,
         "has_istiadha": has_istiadha,
         "has_basmala": has_basmala,
+        "model_choice": chosen_model,
         "filename": file.filename,
         "duration_sec": duration_sec,
         "duration_formatted": duration_str,
@@ -223,7 +235,8 @@ def _run_alignment_task(
     start_ayah: int = 1,
     end_ayah: Optional[int] = None,
     has_istiadha: bool = True,
-    has_basmala: bool = True
+    has_basmala: bool = True,
+    model_choice: Optional[str] = None
 ):
     """Background worker for alignment."""
     job = JOBS.get(job_id)
@@ -251,6 +264,9 @@ def _run_alignment_task(
         parts_meta = slice_audio_into_parts(normalized_wav, split_points, parts_dir)
         job["parts_meta"] = parts_meta
 
+        chosen_model = model_choice or job.get("model_choice") or get_default_model_choice()
+        job["model_choice"] = chosen_model
+
         # Execute 4-Stage AI Pipeline
         result = run_alignment_pipeline(
             normalized_wav_path=normalized_wav,
@@ -261,7 +277,8 @@ def _run_alignment_task(
             start_ayah=start_ayah,
             end_ayah=end_ayah,
             expect_istiadha=has_istiadha,
-            expect_basmala=has_basmala
+            expect_basmala=has_basmala,
+            model_choice=chosen_model
         )
 
         job["result"] = result
@@ -308,6 +325,8 @@ def api_start_align(req: AlignRequest, background_tasks: BackgroundTasks):
     end_ayah = req.end_ayah if req.end_ayah is not None else job.get("end_ayah", None)
     has_istiadha = req.has_istiadha if req.has_istiadha is not None else job.get("has_istiadha", True)
     has_basmala = req.has_basmala if req.has_basmala is not None else job.get("has_basmala", True)
+    model_choice = req.model_choice or job.get("model_choice") or get_default_model_choice()
+    job["model_choice"] = model_choice
 
     background_tasks.add_task(
         _run_alignment_task,
@@ -317,7 +336,8 @@ def api_start_align(req: AlignRequest, background_tasks: BackgroundTasks):
         start_ayah,
         end_ayah,
         has_istiadha,
-        has_basmala
+        has_basmala,
+        model_choice
     )
 
     return {
@@ -325,7 +345,8 @@ def api_start_align(req: AlignRequest, background_tasks: BackgroundTasks):
         "job_id": job_id,
         "parts_count": len(req.split_points) + 1,
         "start_ayah": start_ayah,
-        "end_ayah": end_ayah
+        "end_ayah": end_ayah,
+        "model_choice": model_choice
     }
 
 @app.get("/api/progress/{job_id}")

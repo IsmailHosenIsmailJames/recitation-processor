@@ -8,4 +8,14 @@ outputs/
 node_modules/
 frontend/dist/
 models/
+.DS_Store
+*.mp3
+*.wav
+*.m4a
+*.flac
+*.aac
+surah_*_perfect.json
+surah_*_verified_perfect.json
+surah_*_clean.json
+
 

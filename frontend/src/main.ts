@@ -4,10 +4,11 @@
  */
 
 import { SurahMeta, AlignmentResult } from './types/quran.ts';
-import { StudioState, HardwareInfo } from './types/api.ts';
+import { StudioState, HardwareInfo, ModelsResponse } from './types/api.ts';
 import {
   fetchHardware,
   updateHardwareConfig,
+  fetchModels,
   fetchSurahs,
   uploadAudioFile,
   fetchSuggestedSplits,
@@ -38,6 +39,8 @@ document.addEventListener('DOMContentLoaded', async () => {
     isPartial: false,
     hasIstiadha: true,
     hasBasmala: true,
+    modelChoice: 'tarteel-large-v3',
+    modelsCatalog: [],
     audioDurationSec: 0,
     audioDurationFormatted: '00:00:00',
     audioUrl: null,
@@ -112,6 +115,17 @@ document.addEventListener('DOMContentLoaded', async () => {
   const hasBasmalaCheckbox = document.getElementById('hasBasmalaCheckbox') as HTMLInputElement;
   const basmalaSubtitle = document.getElementById('basmalaSubtitle') as HTMLElement;
 
+  // DOM Elements - Model Selection
+  const modelRadioLarge = document.getElementById('modelRadioLarge') as HTMLInputElement | null;
+  const modelRadioBase = document.getElementById('modelRadioBase') as HTMLInputElement | null;
+  const modelCardLarge = document.getElementById('modelCardLarge') as HTMLElement | null;
+  const modelCardBase = document.getElementById('modelCardBase') as HTMLElement | null;
+  const activeModelSummaryText = document.getElementById('activeModelSummaryText') as HTMLElement | null;
+  const modelMemoryEstimate = document.getElementById('modelMemoryEstimate') as HTMLElement | null;
+  const modelTimeEstimate = document.getElementById('modelTimeEstimate') as HTMLElement | null;
+  const hardwareAccText = document.getElementById('hardwareAccText') as HTMLElement | null;
+  const step3ModelBadge = document.getElementById('step3ModelBadge') as HTMLElement | null;
+
   // DOM Elements - Upload Form
   const uploadForm = document.getElementById('uploadForm') as HTMLFormElement;
   const audioFileInput = document.getElementById('audioFileInput') as HTMLInputElement;
@@ -183,6 +197,8 @@ document.addEventListener('DOMContentLoaded', async () => {
   window.seekToMs = (ms: number) => {
     if (karaokeAudio) {
       karaokeAudio.currentTime = ms / 1000.0;
+      karaokeAyahsContainer.querySelectorAll('.word-active').forEach(el => el.classList.remove('word-active'));
+      karaokeAyahsContainer.querySelectorAll('.ayah-active').forEach(el => el.classList.remove('ayah-active'));
       karaokeAudio.play();
     }
   };
@@ -221,16 +237,17 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
 
     // Update Step 1 Inline Controls
+    const maxThreads = Math.max(12, info.logical_threads);
     if (cpuModelText) cpuModelText.textContent = info.cpu_model;
     if (cpuCoresText) cpuCoresText.textContent = `${info.physical_cores} Cores / ${info.logical_threads} Threads`;
     if (activeThreadsBadge) activeThreadsBadge.textContent = `${info.active_threads} Threads (${pct}%)`;
     if (cpuThreadSlider) {
-      cpuThreadSlider.max = String(info.logical_threads);
+      cpuThreadSlider.max = String(maxThreads);
       cpuThreadSlider.value = String(info.active_threads);
     }
     if (cpuSliderValue) cpuSliderValue.textContent = `${info.active_threads} Threads`;
     if (cpuWorkerSummary) {
-      cpuWorkerSummary.textContent = `Allocating ${info.active_threads} threads runs ${info.num_workers} parallel workers with ${info.threads_per_worker} threads each. Leaves laptop responsive.`;
+      cpuWorkerSummary.textContent = `Allocating ${info.active_threads} threads runs ${info.num_workers} parallel workers with ${info.threads_per_worker} threads each. Full parallel acceleration across all CPU cores.`;
     }
 
     // Update Modal
@@ -240,7 +257,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     if (modalCpuPercent) modalCpuPercent.textContent = `${info.cpu_percent || 0}%`;
     if (modalCpuModel) modalCpuModel.textContent = info.cpu_model;
     if (modalThreadSlider) {
-      modalThreadSlider.max = String(info.logical_threads);
+      modalThreadSlider.max = String(maxThreads);
       modalThreadSlider.value = String(info.active_threads);
     }
     if (modalActiveThreadsLabel) {
@@ -304,10 +321,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   cpuPresetBtns.forEach((btn) => {
     btn.addEventListener('click', () => {
       const th = parseInt(btn.dataset.threads || '8', 10);
-      if (currentHardware) {
-        const clamped = Math.min(th, currentHardware.logical_threads);
-        applyCpuAllocation(clamped);
-      }
+      applyCpuAllocation(th);
     });
   });
 
@@ -328,10 +342,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   modalPresetBtns.forEach((btn) => {
     btn.addEventListener('click', () => {
       const th = parseInt(btn.dataset.threads || '8', 10);
-      if (currentHardware) {
-        const clamped = Math.min(th, currentHardware.logical_threads);
-        applyCpuAllocation(clamped);
-      }
+      applyCpuAllocation(th);
     });
   });
 
@@ -595,7 +606,93 @@ document.addEventListener('DOMContentLoaded', async () => {
       if (state.hasBasmala) preambles.push('Basmala');
       step3PreamblesText.textContent = preambles.length > 0 ? preambles.join(' + ') : 'None';
     }
+
+    if (step3ModelBadge) {
+      if (state.modelChoice === 'tarteel-large-v3') {
+        step3ModelBadge.textContent = '🎯 Large-v3';
+        step3ModelBadge.className = 'text-emerald-700 dark:text-emerald-400 font-semibold font-mono';
+      } else {
+        step3ModelBadge.textContent = '⚡ Base';
+        step3ModelBadge.className = 'text-amber-700 dark:text-amber-400 font-semibold font-mono';
+      }
+    }
   }
+
+  // Model Selection Controller
+  function updateModelSelection(modelId: 'tarteel-large-v3' | 'tarteel-base'): void {
+    state.modelChoice = modelId;
+
+    if (modelRadioLarge) modelRadioLarge.checked = modelId === 'tarteel-large-v3';
+    if (modelRadioBase) modelRadioBase.checked = modelId === 'tarteel-base';
+
+    if (modelCardLarge && modelCardBase) {
+      if (modelId === 'tarteel-base') {
+        modelCardBase.className = 'model-select-card relative p-4 rounded-xl border-2 border-emerald-500 bg-emerald-50/40 dark:bg-emerald-950/20 cursor-pointer transition-all shadow-sm flex flex-col justify-between';
+        modelCardLarge.className = 'model-select-card relative p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/60 cursor-pointer transition-all hover:border-slate-300 dark:hover:border-slate-700 opacity-80 hover:opacity-100 flex flex-col justify-between';
+      } else {
+        modelCardBase.className = 'model-select-card relative p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/60 cursor-pointer transition-all hover:border-slate-300 dark:hover:border-slate-700 opacity-80 hover:opacity-100 flex flex-col justify-between';
+        modelCardLarge.className = 'model-select-card relative p-4 rounded-xl border-2 border-amber-500 bg-amber-50/40 dark:bg-amber-950/20 cursor-pointer transition-all shadow-sm flex flex-col justify-between';
+      }
+    }
+
+    if (activeModelSummaryText) {
+      activeModelSummaryText.textContent =
+        modelId === 'tarteel-base'
+          ? '⚡ Tarteel Base (Official SOTA • 100% Stable)'
+          : '🎯 Tarteel Large-v3 (Community Experimental)';
+    }
+
+    if (modelMemoryEstimate) {
+      modelMemoryEstimate.textContent =
+        modelId === 'tarteel-base' ? 'RAM: ~150 MB' : 'RAM: ~3.1 GB';
+    }
+
+    if (modelTimeEstimate) {
+      modelTimeEstimate.textContent =
+        modelId === 'tarteel-base'
+          ? 'Est: ~45s for 6-min audio'
+          : 'Est: ~7m for 6-min audio';
+    }
+
+    if (step3ModelBadge) {
+      if (modelId === 'tarteel-base') {
+        step3ModelBadge.textContent = '⚡ Base (Stable)';
+        step3ModelBadge.className = 'text-emerald-700 dark:text-emerald-400 font-semibold font-mono';
+      } else {
+        step3ModelBadge.textContent = '🎯 Large-v3 (Exp)';
+        step3ModelBadge.className = 'text-amber-700 dark:text-amber-400 font-semibold font-mono';
+      }
+    }
+  }
+
+  modelCardLarge?.addEventListener('click', () => updateModelSelection('tarteel-large-v3'));
+  modelCardBase?.addEventListener('click', () => updateModelSelection('tarteel-base'));
+  modelRadioLarge?.addEventListener('change', () => updateModelSelection('tarteel-large-v3'));
+  modelRadioBase?.addEventListener('change', () => updateModelSelection('tarteel-base'));
+
+  async function loadModelsCatalog(): Promise<void> {
+    try {
+      const modelsData: ModelsResponse = await fetchModels();
+      state.modelsCatalog = modelsData.models;
+      const rec = (modelsData.recommended_model as 'tarteel-large-v3' | 'tarteel-base') || 'tarteel-base';
+      updateModelSelection(rec);
+
+      if (hardwareAccText) {
+        if (modelsData.device === 'mps') {
+          hardwareAccText.textContent = `Apple Metal (MPS) ${modelsData.compute_type.toUpperCase()}`;
+        } else if (modelsData.device === 'cuda') {
+          hardwareAccText.textContent = `NVIDIA CUDA ${modelsData.compute_type.toUpperCase()}`;
+        } else {
+          hardwareAccText.textContent = `CPU Multi-Core (${modelsData.compute_type})`;
+        }
+      }
+    } catch (e) {
+      console.warn('Failed to load models catalog:', e);
+      updateModelSelection('tarteel-base');
+    }
+  }
+
+  loadModelsCatalog();
 
   // Drag and drop audio file
   dropZone.addEventListener('click', () => audioFileInput.click());
@@ -648,7 +745,8 @@ document.addEventListener('DOMContentLoaded', async () => {
         state.startAyah,
         state.isPartial ? state.endAyah : null,
         state.hasIstiadha,
-        state.hasBasmala
+        state.hasBasmala,
+        state.modelChoice
       );
       state.jobId = data.job_id;
       state.audioDurationSec = data.duration_sec;
@@ -866,7 +964,8 @@ document.addEventListener('DOMContentLoaded', async () => {
         has_istiadha: state.hasIstiadha,
         has_basmala: state.hasBasmala,
         split_points: state.splitPoints,
-        recitation_start_sec: state.recitationStartSec
+        recitation_start_sec: state.recitationStartSec,
+        model_choice: state.modelChoice
       });
 
       connectProgressSSE();
@@ -959,7 +1058,7 @@ document.addEventListener('DOMContentLoaded', async () => {
       karaokeTotalTime.textContent = formatTime(result.total_duration_ms / 1000);
 
       renderKaraokeAyahs(karaokeAyahsContainer, result.ayahs, result.preamble);
-      setupKaraokeSync(karaokeAudio, karaokePlayBtn, karaokeCurrentTime, karaokeSeekSlider, result.ayahs);
+      setupKaraokeSync(karaokeAudio, karaokePlayBtn, karaokeCurrentTime, karaokeSeekSlider, result.ayahs, karaokeAyahsContainer);
     } catch (err: any) {
       console.error(err);
       alert('Error loading alignment result: ' + err.message);

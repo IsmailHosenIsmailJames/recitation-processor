@@ -1,6 +1,7 @@
 import {
   HealthResponse,
   HardwareInfo,
+  ModelsResponse,
   UploadResponse,
   SuggestSplitsResponse,
   AlignRequestPayload,
@@ -17,6 +18,12 @@ export async function fetchHealth(): Promise<HealthResponse> {
 export async function fetchHardware(): Promise<HardwareInfo> {
   const res = await fetch('/api/hardware');
   if (!res.ok) throw new Error('Hardware info failed');
+  return res.json();
+}
+
+export async function fetchModels(): Promise<ModelsResponse> {
+  const res = await fetch('/api/models');
+  if (!res.ok) throw new Error('Failed to fetch available models');
   return res.json();
 }
 
@@ -43,7 +50,8 @@ export async function uploadAudioFile(
   startAyah: number = 1,
   endAyah?: number | null,
   hasIstiadha: boolean = true,
-  hasBasmala: boolean = true
+  hasBasmala: boolean = true,
+  modelChoice?: string
 ): Promise<UploadResponse> {
   const formData = new FormData();
   formData.append('file', file);
@@ -54,6 +62,9 @@ export async function uploadAudioFile(
   }
   formData.append('has_istiadha', String(hasIstiadha));
   formData.append('has_basmala', String(hasBasmala));
+  if (modelChoice) {
+    formData.append('model_choice', modelChoice);
+  }
 
   const res = await fetch('/api/upload', {
     method: 'POST',
