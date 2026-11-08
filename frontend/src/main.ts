@@ -31,6 +31,11 @@ document.addEventListener('DOMContentLoaded', async () => {
   const state: StudioState = {
     jobId: null,
     surahNumber: 1,
+    startAyah: 1,
+    endAyah: 7,
+    isPartial: false,
+    hasIstiadha: true,
+    hasBasmala: true,
     audioDurationSec: 0,
     audioDurationFormatted: '00:00:00',
     audioUrl: null,
@@ -43,10 +48,31 @@ document.addEventListener('DOMContentLoaded', async () => {
   let studioPlayer: WaveSurferStudioController | null = null;
   let progressEventSource: EventSource | null = null;
 
-  // DOM Elements
+  // DOM Elements - Hardware & Surah
   const deviceBadge = document.getElementById('deviceBadge') as HTMLElement;
+  const surahSearchInput = document.getElementById('surahSearchInput') as HTMLInputElement;
+  const surahDropdownToggleBtn = document.getElementById('surahDropdownToggleBtn') as HTMLButtonElement;
+  const surahDropdownMenu = document.getElementById('surahDropdownMenu') as HTMLElement;
   const surahSelect = document.getElementById('surahSelect') as HTMLSelectElement;
+  const selectedSurahNumberBadge = document.getElementById('selectedSurahNumberBadge') as HTMLElement;
+  const selectedSurahNameEn = document.getElementById('selectedSurahNameEn') as HTMLElement;
+  const selectedSurahNameAr = document.getElementById('selectedSurahNameAr') as HTMLElement;
   const surahAyahCount = document.getElementById('surahAyahCount') as HTMLElement;
+
+  // DOM Elements - Recitation Scope (Ayah Range)
+  const scopeFullBtn = document.getElementById('scopeFullBtn') as HTMLButtonElement;
+  const scopePartialBtn = document.getElementById('scopePartialBtn') as HTMLButtonElement;
+  const ayahRangeInputsContainer = document.getElementById('ayahRangeInputsContainer') as HTMLElement;
+  const startAyahInput = document.getElementById('startAyahInput') as HTMLInputElement;
+  const endAyahInput = document.getElementById('endAyahInput') as HTMLInputElement;
+  const ayahRangeSummaryBadge = document.getElementById('ayahRangeSummaryBadge') as HTMLElement;
+
+  // DOM Elements - Preambles
+  const hasIstiadhaCheckbox = document.getElementById('hasIstiadhaCheckbox') as HTMLInputElement;
+  const hasBasmalaCheckbox = document.getElementById('hasBasmalaCheckbox') as HTMLInputElement;
+  const basmalaSubtitle = document.getElementById('basmalaSubtitle') as HTMLElement;
+
+  // DOM Elements - Upload Form
   const uploadForm = document.getElementById('uploadForm') as HTMLFormElement;
   const audioFileInput = document.getElementById('audioFileInput') as HTMLInputElement;
   const dropZone = document.getElementById('dropZone') as HTMLElement;
@@ -82,6 +108,10 @@ document.addEventListener('DOMContentLoaded', async () => {
   const confirmAndAlignBtn = document.getElementById('confirmAndAlignBtn') as HTMLButtonElement;
   const partsTableBody = document.getElementById('partsTableBody') as HTMLElement;
   const partsCount = document.getElementById('partsCount') as HTMLElement;
+  const step3ScopeSummaryBadge = document.getElementById('step3ScopeSummaryBadge') as HTMLElement;
+  const step3SurahText = document.getElementById('step3SurahText') as HTMLElement;
+  const step3AyahRangeText = document.getElementById('step3AyahRangeText') as HTMLElement;
+  const step3PreamblesText = document.getElementById('step3PreamblesText') as HTMLElement;
 
   // Step 4 Progress Elements
   const step4ProgressSection = document.getElementById('step4ProgressSection') as HTMLElement;
@@ -145,7 +175,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     deviceBadge.innerHTML = `<span class="inline-block w-2 h-2 rounded-full bg-amber-400"></span><span>Connecting...</span>`;
   }
 
-  // Load Surahs
+  // Load Surahs & Initialize Combobox & Controls
   try {
     state.surahList = await fetchSurahs();
     let optionsHtml = '';
@@ -153,24 +183,256 @@ document.addEventListener('DOMContentLoaded', async () => {
       optionsHtml += `<option value="${s.number}">${s.number}. ${s.name_en} — ${s.name_ar} (${s.ayah_count} Ayahs)</option>`;
     });
     surahSelect.innerHTML = optionsHtml;
-    updateSurahMetaPreview(1);
+    selectSurah(1);
   } catch (err) {
     console.error('Failed to fetch surahs:', err);
     surahSelect.innerHTML = `<option value="1">1. Al-Faatiha — الفاتحة (7 Ayahs)</option>`;
+    selectSurah(1);
   }
 
-  function updateSurahMetaPreview(surahNum: number): void {
-    const s = state.surahList.find((item) => item.number === surahNum);
-    if (s) {
-      surahAyahCount.textContent = `${s.ayah_count} Ayahs (${s.name_ar})`;
+  function selectSurah(surahNum: number): void {
+    const s = state.surahList.find((item) => item.number === surahNum) || {
+      number: 1,
+      name_en: 'Al-Faatiha',
+      name_ar: 'الفاتحة',
+      ayah_count: 7
+    };
+
+    state.surahNumber = s.number;
+    surahSelect.value = String(s.number);
+    selectedSurahNumberBadge.textContent = String(s.number);
+    selectedSurahNameEn.textContent = s.name_en;
+    selectedSurahNameAr.textContent = s.name_ar;
+    surahAyahCount.textContent = `${s.ayah_count} Ayahs`;
+
+    startAyahInput.max = String(s.ayah_count);
+    endAyahInput.max = String(s.ayah_count);
+
+    if (!state.isPartial) {
+      state.startAyah = 1;
+      state.endAyah = s.ayah_count;
+      startAyahInput.value = '1';
+      endAyahInput.value = String(s.ayah_count);
+    } else {
+      if (state.endAyah > s.ayah_count) state.endAyah = s.ayah_count;
+      if (state.startAyah > state.endAyah) state.startAyah = state.endAyah;
+      startAyahInput.value = String(state.startAyah);
+      endAyahInput.value = String(state.endAyah);
+    }
+
+    // Basmala notes (Surah 9 has no Basmala, Surah 1 has Basmala as Ayah 1)
+    if (s.number === 9) {
+      basmalaSubtitle.textContent = 'Note: Surah At-Tawbah does not have a Basmala';
+      hasBasmalaCheckbox.checked = false;
+      state.hasBasmala = false;
+    } else if (s.number === 1) {
+      basmalaSubtitle.textContent = 'In Surah Al-Fatihah, Basmala is canonically Ayah 1';
+      hasBasmalaCheckbox.checked = true;
+      state.hasBasmala = true;
+    } else {
+      basmalaSubtitle.textContent = 'Audio begins with Basmala before the Ayahs';
+    }
+
+    updateAyahRangeBadge();
+    updateStep3Summary();
+  }
+
+  function renderSurahDropdown(filterText: string = ''): void {
+    const q = filterText.trim().toLowerCase();
+    const matches = q
+      ? state.surahList.filter(
+          (s) =>
+            s.number.toString() === q ||
+            s.name_en.toLowerCase().includes(q) ||
+            s.name_ar.includes(q)
+        )
+      : state.surahList;
+
+    if (matches.length === 0) {
+      surahDropdownMenu.innerHTML = `<div class="p-4 text-center text-xs text-slate-400">No Surahs found matching "${filterText}"</div>`;
+      return;
+    }
+
+    surahDropdownMenu.innerHTML = matches
+      .map(
+        (s) => `
+        <div class="surah-option px-4 py-2.5 hover:bg-slate-800/80 cursor-pointer flex items-center justify-between transition ${
+          s.number === state.surahNumber ? 'bg-emerald-500/10' : ''
+        }" data-surah="${s.number}">
+          <div class="flex items-center gap-2.5">
+            <span class="w-7 h-7 rounded-lg bg-emerald-500/10 text-emerald-400 font-bold font-mono flex items-center justify-center text-xs border border-emerald-500/20">${s.number}</span>
+            <div>
+              <div class="font-semibold text-white text-xs">${s.name_en}</div>
+              <div class="text-[11px] text-slate-400">${s.ayah_count} Ayahs</div>
+            </div>
+          </div>
+          <div class="font-quran text-slate-300 text-sm">${s.name_ar}</div>
+        </div>
+      `
+      )
+      .join('');
+  }
+
+  // Combobox Interactions
+  function openSurahDropdown(): void {
+    surahDropdownMenu.classList.remove('hidden');
+    renderSurahDropdown(surahSearchInput.value);
+  }
+
+  function closeSurahDropdown(): void {
+    surahDropdownMenu.classList.add('hidden');
+  }
+
+  surahSearchInput.addEventListener('focus', openSurahDropdown);
+  surahSearchInput.addEventListener('input', () => {
+    openSurahDropdown();
+  });
+
+  surahDropdownToggleBtn.addEventListener('click', () => {
+    if (surahDropdownMenu.classList.contains('hidden')) {
+      openSurahDropdown();
+      surahSearchInput.focus();
+    } else {
+      closeSurahDropdown();
+    }
+  });
+
+  surahDropdownMenu.addEventListener('click', (e) => {
+    const option = (e.target as HTMLElement).closest('.surah-option') as HTMLElement;
+    if (option) {
+      const num = parseInt(option.dataset.surah || '1', 10);
+      selectSurah(num);
+      surahSearchInput.value = '';
+      closeSurahDropdown();
+    }
+  });
+
+  surahSearchInput.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      const firstOption = surahDropdownMenu.querySelector('.surah-option') as HTMLElement;
+      if (firstOption) {
+        const num = parseInt(firstOption.dataset.surah || '1', 10);
+        selectSurah(num);
+        surahSearchInput.value = '';
+        closeSurahDropdown();
+        surahSearchInput.blur();
+      }
+    } else if (e.key === 'Escape') {
+      closeSurahDropdown();
+    }
+  });
+
+  document.addEventListener('click', (e) => {
+    const target = e.target as HTMLElement;
+    if (
+      !surahSearchInput.contains(target) &&
+      !surahDropdownMenu.contains(target) &&
+      !surahDropdownToggleBtn.contains(target)
+    ) {
+      closeSurahDropdown();
+    }
+  });
+
+  // Scope Toggle (Full Surah vs Partial Range)
+  scopeFullBtn.addEventListener('click', () => {
+    state.isPartial = false;
+    scopeFullBtn.className = 'px-2.5 py-1 rounded-md font-medium text-slate-950 bg-emerald-400 transition';
+    scopePartialBtn.className = 'px-2.5 py-1 rounded-md font-medium text-slate-400 hover:text-white transition';
+    ayahRangeInputsContainer.classList.add('hidden');
+
+    const cur = state.surahList.find((s) => s.number === state.surahNumber);
+    const maxAyah = cur ? cur.ayah_count : 7;
+    state.startAyah = 1;
+    state.endAyah = maxAyah;
+    startAyahInput.value = '1';
+    endAyahInput.value = String(maxAyah);
+
+    updateAyahRangeBadge();
+    updateStep3Summary();
+  });
+
+  scopePartialBtn.addEventListener('click', () => {
+    state.isPartial = true;
+    scopePartialBtn.className = 'px-2.5 py-1 rounded-md font-medium text-slate-950 bg-emerald-400 transition';
+    scopeFullBtn.className = 'px-2.5 py-1 rounded-md font-medium text-slate-400 hover:text-white transition';
+    ayahRangeInputsContainer.classList.remove('hidden');
+
+    updateAyahRangeBadge();
+    updateStep3Summary();
+  });
+
+  function updateAyahRangeBadge(): void {
+    const cur = state.surahList.find((s) => s.number === state.surahNumber);
+    const maxAyah = cur ? cur.ayah_count : 7;
+
+    let startVal = parseInt(startAyahInput.value, 10);
+    let endVal = parseInt(endAyahInput.value, 10);
+
+    if (isNaN(startVal)) startVal = 1;
+    if (isNaN(endVal)) endVal = maxAyah;
+
+    startVal = Math.max(1, Math.min(startVal, maxAyah));
+    endVal = Math.max(startVal, Math.min(endVal, maxAyah));
+
+    state.startAyah = startVal;
+    state.endAyah = endVal;
+
+    const count = endVal - startVal + 1;
+    ayahRangeSummaryBadge.innerHTML = `<span>Selected: Ayahs ${startVal} to ${endVal}</span><span class="text-slate-400 font-sans">(${count} Ayah${count > 1 ? 's' : ''} total)</span>`;
+    updateStep3Summary();
+  }
+
+  startAyahInput.addEventListener('input', updateAyahRangeBadge);
+  startAyahInput.addEventListener('change', () => {
+    updateAyahRangeBadge();
+    startAyahInput.value = String(state.startAyah);
+  });
+
+  endAyahInput.addEventListener('input', updateAyahRangeBadge);
+  endAyahInput.addEventListener('change', () => {
+    updateAyahRangeBadge();
+    endAyahInput.value = String(state.endAyah);
+  });
+
+  // Preambles Checkboxes
+  hasIstiadhaCheckbox.addEventListener('change', () => {
+    state.hasIstiadha = hasIstiadhaCheckbox.checked;
+    updateStep3Summary();
+  });
+
+  hasBasmalaCheckbox.addEventListener('change', () => {
+    state.hasBasmala = hasBasmalaCheckbox.checked;
+    updateStep3Summary();
+  });
+
+  function updateStep3Summary(): void {
+    const currentSurah = state.surahList.find((s) => s.number === state.surahNumber);
+    if (!currentSurah) return;
+
+    if (step3ScopeSummaryBadge) {
+      step3ScopeSummaryBadge.classList.remove('hidden');
+    }
+
+    if (step3SurahText) {
+      step3SurahText.textContent = `Surah ${currentSurah.number}: ${currentSurah.name_en}`;
+    }
+
+    if (step3AyahRangeText) {
+      if (state.isPartial) {
+        step3AyahRangeText.textContent = `Ayahs ${state.startAyah}–${state.endAyah} (${state.endAyah - state.startAyah + 1} Ayahs)`;
+      } else {
+        step3AyahRangeText.textContent = `Full (${currentSurah.ayah_count} Ayahs)`;
+      }
+    }
+
+    if (step3PreamblesText) {
+      const preambles: string[] = [];
+      if (state.hasIstiadha) preambles.push("Isti'adha");
+      if (state.hasBasmala) preambles.push('Basmala');
+      step3PreamblesText.textContent = preambles.length > 0 ? preambles.join(' + ') : 'None';
     }
   }
-
-  surahSelect.addEventListener('change', (e) => {
-    const val = parseInt((e.target as HTMLSelectElement).value, 10) || 1;
-    state.surahNumber = val;
-    updateSurahMetaPreview(val);
-  });
 
   // Drag and drop audio file
   dropZone.addEventListener('click', () => audioFileInput.click());
@@ -211,18 +473,27 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
 
     const file = files[0];
-    state.surahNumber = parseInt(surahSelect.value, 10) || 1;
 
     uploadBtn.disabled = true;
     uploadBtnSpinner.classList.remove('hidden');
     uploadBtnText.textContent = 'Normalizing audio via FFmpeg...';
 
     try {
-      const data = await uploadAudioFile(file, state.surahNumber);
+      const data = await uploadAudioFile(
+        file,
+        state.surahNumber,
+        state.startAyah,
+        state.isPartial ? state.endAyah : null,
+        state.hasIstiadha,
+        state.hasBasmala
+      );
       state.jobId = data.job_id;
       state.audioDurationSec = data.duration_sec;
       state.audioDurationFormatted = data.duration_formatted;
       state.audioUrl = data.audio_url;
+
+      // Update Step 3 Summary badge
+      updateStep3Summary();
 
       // Show Step 2 Modal
       modalDurationText.textContent = state.audioDurationFormatted;
@@ -427,6 +698,10 @@ document.addEventListener('DOMContentLoaded', async () => {
       await startAlignment({
         job_id: state.jobId!,
         surah_number: state.surahNumber,
+        start_ayah: state.startAyah,
+        end_ayah: state.isPartial ? state.endAyah : null,
+        has_istiadha: state.hasIstiadha,
+        has_basmala: state.hasBasmala,
         split_points: state.splitPoints,
         recitation_start_sec: state.recitationStartSec
       });
@@ -512,7 +787,11 @@ document.addEventListener('DOMContentLoaded', async () => {
       downloadJsonBtn.download = `surah_${result.surah_number}_timestamps.json`;
       jsonPreviewText.textContent = JSON.stringify(result, null, 2);
 
-      karaokeSurahTitle.textContent = `${result.surah_number}. ${result.surah_name_en} (${result.surah_name_ar})`;
+      if (result.is_partial && result.start_ayah && result.end_ayah) {
+        karaokeSurahTitle.textContent = `${result.surah_number}. ${result.surah_name_en} (${result.surah_name_ar}) — Ayahs ${result.start_ayah} to ${result.end_ayah}`;
+      } else {
+        karaokeSurahTitle.textContent = `${result.surah_number}. ${result.surah_name_en} (${result.surah_name_ar})`;
+      }
       karaokeAudio.src = state.audioUrl!;
       karaokeTotalTime.textContent = formatTime(result.total_duration_ms / 1000);
 

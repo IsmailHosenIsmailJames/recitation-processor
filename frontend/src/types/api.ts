@@ -11,6 +11,10 @@ export interface HealthResponse {
 export interface UploadResponse {
   job_id: string;
   surah_number: number;
+  start_ayah: number;
+  end_ayah?: number | null;
+  has_istiadha: boolean;
+  has_basmala: boolean;
   filename: string;
   duration_sec: number;
   duration_formatted: string;
@@ -31,6 +35,10 @@ export interface SuggestSplitsResponse {
 export interface AlignRequestPayload {
   job_id: string;
   surah_number: number;
+  start_ayah?: number;
+  end_ayah?: number | null;
+  has_istiadha?: boolean;
+  has_basmala?: boolean;
   split_points: number[];
   recitation_start_sec?: number | null;
 }
@@ -48,6 +56,11 @@ export interface ProgressEventPayload {
 export interface StudioState {
   jobId: string | null;
   surahNumber: number;
+  startAyah: number;
+  endAyah: number;
+  isPartial: boolean;
+  hasIstiadha: boolean;
+  hasBasmala: boolean;
   audioDurationSec: number;
   audioDurationFormatted: string;
   audioUrl: string | null;

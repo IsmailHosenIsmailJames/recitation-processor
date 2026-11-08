@@ -37,6 +37,9 @@ export interface AlignmentResult {
   surah_number: number;
   surah_name_ar: string;
   surah_name_en: string;
+  start_ayah?: number;
+  end_ayah?: number;
+  is_partial?: boolean;
   total_duration_ms: number;
   parts_processed: number;
   model_used: string;

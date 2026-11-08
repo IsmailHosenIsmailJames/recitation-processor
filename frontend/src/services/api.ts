@@ -20,10 +20,23 @@ export async function fetchSurahs(): Promise<SurahMeta[]> {
   return Array.isArray(data) ? data : (data.surahs || []);
 }
 
-export async function uploadAudioFile(file: File, surahNumber: number): Promise<UploadResponse> {
+export async function uploadAudioFile(
+  file: File,
+  surahNumber: number,
+  startAyah: number = 1,
+  endAyah?: number | null,
+  hasIstiadha: boolean = true,
+  hasBasmala: boolean = true
+): Promise<UploadResponse> {
   const formData = new FormData();
   formData.append('file', file);
   formData.append('surah_number', String(surahNumber));
+  formData.append('start_ayah', String(startAyah));
+  if (endAyah !== undefined && endAyah !== null) {
+    formData.append('end_ayah', String(endAyah));
+  }
+  formData.append('has_istiadha', String(hasIstiadha));
+  formData.append('has_basmala', String(hasBasmala));
 
   const res = await fetch('/api/upload', {
     method: 'POST',

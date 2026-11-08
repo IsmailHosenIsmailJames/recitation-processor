@@ -95,22 +95,49 @@
       <form id="uploadForm" class="space-y-6">
         <div class="grid grid-cols-1 md:grid-cols-2 gap-6">
           
-          <!-- Surah Selector -->
-          <div>
-            <label for="surahSelect" class="block text-sm font-medium text-slate-300 mb-2">
+          <!-- Surah Selector with Search -->
+          <div class="space-y-3">
+            <label class="block text-sm font-medium text-slate-300">
               Select Surah (1–114)
             </label>
-            <div class="relative">
-              <select id="surahSelect" required class="w-full bg-slate-950 border border-slate-700 rounded-xl px-4 py-3.5 text-white focus:outline-none focus:ring-2 focus:ring-emerald-500 appearance-none font-medium text-sm">
-                <option value="">Loading Surahs...</option>
-              </select>
-              <div class="pointer-events-none absolute inset-y-0 right-0 flex items-center px-4 text-slate-400">
-                <svg class="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7" /></svg>
+            <div class="relative" id="surahComboboxWrapper">
+              <!-- Search & Selection Input -->
+              <div class="relative flex items-center">
+                <span class="absolute left-3.5 text-slate-400 pointer-events-none text-sm">🔍</span>
+                <input 
+                  type="text" 
+                  id="surahSearchInput" 
+                  placeholder="Search Surah (e.g. 2, Baqarah, بقرة)..." 
+                  autocomplete="off"
+                  class="w-full bg-slate-950 border border-slate-700 rounded-xl pl-9 pr-10 py-3.5 text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-emerald-500 font-medium text-sm transition"
+                >
+                <button type="button" id="surahDropdownToggleBtn" class="absolute right-0 inset-y-0 px-3.5 flex items-center text-slate-400 hover:text-white transition">
+                  <svg class="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7" /></svg>
+                </button>
               </div>
+
+              <!-- Searchable Dropdown Menu -->
+              <div id="surahDropdownMenu" class="hidden absolute left-0 right-0 top-full mt-1.5 bg-slate-900 border border-slate-700/80 rounded-xl shadow-2xl max-h-64 overflow-y-auto z-50 divide-y divide-slate-800/60">
+                <!-- Dynamically populated -->
+              </div>
+
+              <!-- Hidden select for form value fallback -->
+              <select id="surahSelect" required class="hidden"></select>
             </div>
-            <div id="surahMetaPreview" class="mt-2 text-xs text-slate-400 flex items-center justify-between px-1">
-              <span>Automatic canonical text cache ready</span>
-              <span id="surahAyahCount" class="text-emerald-400 font-semibold font-quran text-sm"></span>
+
+            <!-- Surah Metadata Badge / Active Selection Pill -->
+            <div id="selectedSurahBadge" class="flex items-center justify-between p-3 bg-slate-950/70 border border-slate-800 rounded-xl text-xs">
+              <div class="flex items-center gap-2.5">
+                <span id="selectedSurahNumberBadge" class="px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-400 font-bold font-mono text-sm">1</span>
+                <div>
+                  <div id="selectedSurahNameEn" class="font-semibold text-white">Al-Fatihah</div>
+                  <div class="text-slate-400 text-[11px]">The Opening</div>
+                </div>
+              </div>
+              <div class="text-right">
+                <div id="selectedSurahNameAr" class="font-quran text-slate-200 text-lg">الفاتحة</div>
+                <div id="surahAyahCount" class="text-emerald-400 font-semibold font-mono text-[11px]">7 Ayahs</div>
+              </div>
             </div>
           </div>
 
@@ -128,6 +155,82 @@
                 </p>
                 <p id="fileNameDisplay" class="text-xs text-slate-400">MP3, WAV, M4A, FLAC, OGG, OPUS (up to 3+ hours)</p>
               </div>
+            </div>
+          </div>
+
+        </div>
+
+        <!-- Ayah Range (Partial Recitation) & Preambles Section -->
+        <div class="border-t border-slate-800 pt-5 grid grid-cols-1 md:grid-cols-2 gap-6">
+          
+          <!-- Partial Recitation / Ayah Range -->
+          <div class="bg-slate-950/60 border border-slate-800 rounded-xl p-4 space-y-3">
+            <div class="flex items-center justify-between">
+              <div>
+                <label class="text-sm font-semibold text-white flex items-center gap-1.5">
+                  <span>📜</span>
+                  <span>Recitation Scope (Ayah Range)</span>
+                </label>
+                <p class="text-xs text-slate-400 mt-0.5">Align full Surah or specify partial recitation.</p>
+              </div>
+              <!-- Full vs Partial Switch -->
+              <div class="inline-flex rounded-lg p-0.5 bg-slate-900 border border-slate-800 text-xs">
+                <button type="button" id="scopeFullBtn" class="px-2.5 py-1 rounded-md font-medium text-slate-950 bg-emerald-400 transition">Full Surah</button>
+                <button type="button" id="scopePartialBtn" class="px-2.5 py-1 rounded-md font-medium text-slate-400 hover:text-white transition">Partial Range</button>
+              </div>
+            </div>
+
+            <!-- Ayah Range Inputs -->
+            <div id="ayahRangeInputsContainer" class="hidden pt-1 space-y-2">
+              <div class="grid grid-cols-2 gap-3">
+                <div>
+                  <label for="startAyahInput" class="block text-xs font-medium text-slate-400 mb-1">From Ayah</label>
+                  <input type="number" id="startAyahInput" min="1" max="7" value="1" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-white font-mono text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500">
+                </div>
+                <div>
+                  <label for="endAyahInput" class="block text-xs font-medium text-slate-400 mb-1">To Ayah</label>
+                  <input type="number" id="endAyahInput" min="1" max="7" value="7" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-white font-mono text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500">
+                </div>
+              </div>
+              <div id="ayahRangeSummaryBadge" class="text-xs text-emerald-400 font-mono flex items-center justify-between px-1">
+                <span>Selected: Ayahs 1 to 7</span>
+                <span class="text-slate-400 font-sans">(7 Ayahs total)</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- Opening Phrases / Preambles -->
+          <div class="bg-slate-950/60 border border-slate-800 rounded-xl p-4 space-y-3">
+            <div>
+              <label class="text-sm font-semibold text-white flex items-center gap-1.5">
+                <span>🎙️</span>
+                <span>Opening Phrases (Preambles)</span>
+              </label>
+              <p class="text-xs text-slate-400 mt-0.5">Check phrases that are recited at the start of audio.</p>
+            </div>
+
+            <div class="space-y-2.5 pt-0.5">
+              <!-- Isti'adha Checkbox -->
+              <label class="flex items-start gap-3 p-2.5 rounded-lg border border-slate-800 hover:border-slate-700 bg-slate-900/60 cursor-pointer transition">
+                <input type="checkbox" id="hasIstiadhaCheckbox" checked class="mt-0.5 w-4 h-4 rounded text-emerald-500 bg-slate-800 border-slate-700 focus:ring-emerald-500 focus:ring-offset-slate-900">
+                <div class="flex-1 text-xs">
+                  <div class="font-semibold text-slate-200">
+                    A'udhu billah... <span class="font-quran text-slate-400 font-normal mr-1">(أَعُوذُ بِٱللَّهِ مِنَ ٱلشَّيْطَانِ ٱلرَّجِيمِ)</span>
+                  </div>
+                  <div class="text-slate-400 mt-0.5">Audio begins with seeking refuge from Satan (Isti'adha)</div>
+                </div>
+              </label>
+
+              <!-- Basmala Checkbox -->
+              <label class="flex items-start gap-3 p-2.5 rounded-lg border border-slate-800 hover:border-slate-700 bg-slate-900/60 cursor-pointer transition">
+                <input type="checkbox" id="hasBasmalaCheckbox" checked class="mt-0.5 w-4 h-4 rounded text-emerald-500 bg-slate-800 border-slate-700 focus:ring-emerald-500 focus:ring-offset-slate-900">
+                <div class="flex-1 text-xs">
+                  <div class="font-semibold text-slate-200">
+                    Bismillah... <span class="font-quran text-slate-400 font-normal mr-1">(بِسْمِ ٱللَّهِ ٱلرَّحْمَٰنِ ٱلرَّحِيمِ)</span>
+                  </div>
+                  <div id="basmalaSubtitle" class="text-slate-400 mt-0.5">Audio begins with Basmala before the Ayahs</div>
+                </div>
+              </label>
             </div>
           </div>
 
@@ -292,10 +395,19 @@
       </div>
 
       <!-- Action Confirmation -->
-      <div class="flex items-center justify-between pt-4 border-t border-slate-800">
-        <button id="resetSplitsBtn" class="text-xs text-slate-400 hover:text-rose-400 transition">
-          Clear All Split Points
-        </button>
+      <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pt-4 border-t border-slate-800">
+        <div class="flex items-center gap-3">
+          <button id="resetSplitsBtn" class="text-xs text-slate-400 hover:text-rose-400 transition">
+            Clear All Split Points
+          </button>
+          <div id="step3ScopeSummaryBadge" class="hidden sm:inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-slate-950 border border-slate-800 text-xs text-slate-300">
+            <span id="step3SurahText" class="text-emerald-400 font-semibold">Surah 1: Al-Fatihah</span>
+            <span class="text-slate-500">•</span>
+            <span id="step3AyahRangeText" class="text-slate-300 font-mono">Full (Ayahs 1-7)</span>
+            <span class="text-slate-500">•</span>
+            <span id="step3PreamblesText" class="text-amber-300/80">Isti'adha + Basmala</span>
+          </div>
+        </div>
 
         <button id="confirmAndAlignBtn" class="inline-flex items-center gap-2 px-8 py-3.5 rounded-xl font-bold text-sm text-slate-950 bg-emerald-400 hover:bg-emerald-300 active:scale-95 transition-all shadow-lg shadow-emerald-500/20">
           <span>🚀 Confirm Parts & Start AI Alignment</span>

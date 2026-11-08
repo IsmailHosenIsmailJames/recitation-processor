@@ -357,7 +357,11 @@ def run_alignment_pipeline(
     surah_number: int,
     parts_meta: List[Dict[str, Any]],
     progress_callback: Optional[Callable[[Dict[str, Any]], None]] = None,
-    recitation_start_sec: Optional[float] = None
+    recitation_start_sec: Optional[float] = None,
+    start_ayah: int = 1,
+    end_ayah: Optional[int] = None,
+    expect_istiadha: bool = True,
+    expect_basmala: bool = True
 ) -> Dict[str, Any]:
     """
     Executes the 4-Stage AI Pipeline:
@@ -365,6 +369,7 @@ def run_alignment_pipeline(
       Stage 2: Silero VAD speech chunking (2s to 25s)
       Stage 3: Ayah Identification & Constraint Propagation via Tarteel Whisper
       Stage 4: Word-by-Word Forced Alignment & Word-Count Reconciliation via stable-ts
+    Supports partial recitations (e.g., Ayahs 250 to 260 of Surah 2).
     """
     def notify(stage: str, percent: int, msg: str, extra: Dict[str, Any] = None):
         if progress_callback:
@@ -376,11 +381,18 @@ def run_alignment_pipeline(
 
     # Load Surah canonical Uthmani data
     surah_data = get_surah_data(surah_number)
-    canonical_ayahs = surah_data["ayahs"]
+    all_canonical_ayahs = surah_data["ayahs"]
+    surah_total_ayahs = len(all_canonical_ayahs)
+
+    start_a = max(1, min(start_ayah or 1, surah_total_ayahs))
+    end_a = max(start_a, min(end_ayah or surah_total_ayahs, surah_total_ayahs))
+
+    canonical_ayahs = [a for a in all_canonical_ayahs if start_a <= a["number_in_surah"] <= end_a]
     total_ayahs = len(canonical_ayahs)
     total_audio_duration_sec = get_audio_duration_sec(normalized_wav_path)
 
-    notify("init", 5, f"Loaded Surah {surah_number} ({surah_data['surah_name_en']}) with {total_ayahs} Ayahs.")
+    range_desc = f"Ayahs {start_a}–{end_a}" if (start_a > 1 or end_a < surah_total_ayahs) else "Full Surah"
+    notify("init", 5, f"Loaded Surah {surah_number} ({surah_data['surah_name_en']}) — {range_desc} ({total_ayahs} Ayahs).")
 
     # Load audio into memory
     notify("vad", 10, "Loading Silero VAD model...")
@@ -548,7 +560,7 @@ def run_alignment_pipeline(
                             split_time = ch["end_sec"] - ch["start_sec"]
                             end_idx = len(words) - 1 if words else 0
 
-                    if p_type == "istiadha":
+                    if p_type == "istiadha" and expect_istiadha:
                         is_standalone = (end_idx is None or end_idx >= len(words) - 1)
                         ist_start = int(round((part_offset_sec + ch["start_sec"]) * 1000))
                         if is_standalone:
@@ -578,7 +590,11 @@ def run_alignment_pipeline(
                                 del chunk_cache[chunk_idx]
                             continue
 
-                    if p_type == "basmala" and surah_number > 1:
+                    # Basmala is treated as an unnumbered preamble if:
+                    # 1. expect_basmala is True
+                    # 2. AND (surah_number > 1 or start_a > 1) - because in Surah 1 Ayah 1, Basmala IS Ayah 1!
+                    is_basmala_preamble_context = (surah_number > 1 or start_a > 1)
+                    if p_type == "basmala" and is_basmala_preamble_context and expect_basmala:
                         is_standalone = (end_idx is None or end_idx >= len(words) - 1)
                         bas_start = int(round((part_offset_sec + ch["start_sec"]) * 1000))
                         if is_standalone:
@@ -590,7 +606,7 @@ def run_alignment_pipeline(
                                 "end_ms": bas_end,
                                 "duration_ms": max(100, bas_end - bas_start)
                             }
-                            logger.info(f"Detected standalone Basmala for Surah {surah_number}: [{bas_start}ms - {bas_end}ms]")
+                            logger.info(f"Detected standalone Basmala preamble: [{bas_start}ms - {bas_end}ms]")
                             chunk_idx += 1
                             continue
                         else:
@@ -602,7 +618,7 @@ def run_alignment_pipeline(
                                 "end_ms": bas_end,
                                 "duration_ms": max(100, bas_end - bas_start)
                             }
-                            logger.info(f"Detected subchunk Basmala for Surah {surah_number}; slicing remainder at +{split_time:.2f}s")
+                            logger.info(f"Detected subchunk Basmala preamble; slicing remainder at +{split_time:.2f}s")
                             ch["start_sec"] += split_time
                             if chunk_idx in chunk_cache:
                                 del chunk_cache[chunk_idx]
@@ -776,6 +792,9 @@ def run_alignment_pipeline(
         "surah_number": surah_number,
         "surah_name_ar": surah_data["surah_name_ar"],
         "surah_name_en": surah_data["surah_name_en"],
+        "start_ayah": start_a,
+        "end_ayah": end_a,
+        "is_partial": (start_a > 1 or end_a < surah_total_ayahs),
         "total_duration_ms": int(round(total_audio_duration_sec * 1000)),
         "parts_processed": total_parts,
         "model_used": "tarteel-ai/whisper-base-ar-quran (CTranslate2 INT8 Multi-Core)",

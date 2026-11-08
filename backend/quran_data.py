@@ -190,11 +190,18 @@ def fetch_surah_from_api(surah_number: int) -> Dict[str, Any]:
 
     data = payload["data"]
     ayahs = []
+    basmala_prefix = "بِسْمِ ٱللَّهِ ٱلرَّحْمَٰنِ ٱلرَّحِيمِ"
     for ayah in data.get("ayahs", []):
+        num = ayah.get("numberInSurah")
         raw_text = ayah.get("text", "").strip().replace("\ufeff", "")
+        # For Surahs other than Al-Faatiha (1), the API prepends Basmala to Ayah 1.
+        # Strip it so Ayah 1 contains the true canonical Ayah text (e.g. "الٓمٓ" for Surah 2).
+        if surah_number > 1 and num == 1 and raw_text.startswith(basmala_prefix):
+            raw_text = raw_text[len(basmala_prefix):].strip()
+
         # Preserve canonical Uthmani text with Tashkeel
         ayahs.append({
-            "number_in_surah": ayah.get("numberInSurah"),
+            "number_in_surah": num,
             "text_uthmani": raw_text,
             "normalized_text": normalize_arabic(raw_text),
             "words": raw_text.split()

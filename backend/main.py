@@ -50,6 +50,10 @@ JOBS: Dict[str, Dict[str, Any]] = {}
 class AlignRequest(BaseModel):
     job_id: str
     surah_number: int
+    start_ayah: Optional[int] = 1
+    end_ayah: Optional[int] = None
+    has_istiadha: Optional[bool] = True
+    has_basmala: Optional[bool] = True
     split_points: List[float] = []
     recitation_start_sec: Optional[float] = None
 
@@ -87,7 +91,11 @@ def api_surah_detail(surah_number: int):
 @app.post("/api/upload")
 async def api_upload(
     file: UploadFile = File(...),
-    surah_number: int = Form(...)
+    surah_number: int = Form(...),
+    start_ayah: int = Form(1),
+    end_ayah: Optional[int] = Form(None),
+    has_istiadha: bool = Form(True),
+    has_basmala: bool = Form(True)
 ):
     """
     Step 1: Audio Upload & Normalization.
@@ -105,7 +113,7 @@ async def api_upload(
     raw_path = os.path.join(job_dir, f"original{orig_ext}")
     normalized_path = os.path.join(job_dir, "normalized_16k.wav")
 
-    logger.info(f"Uploading file '{file.filename}' for Surah {surah_number} (job {job_id})...")
+    logger.info(f"Uploading file '{file.filename}' for Surah {surah_number} (Ayahs {start_ayah}-{end_ayah}) job {job_id}...")
     with open(raw_path, "wb") as f:
         while chunk := await file.read(1024 * 1024):
             f.write(chunk)
@@ -122,6 +130,10 @@ async def api_upload(
     JOBS[job_id] = {
         "job_id": job_id,
         "surah_number": surah_number,
+        "start_ayah": start_ayah,
+        "end_ayah": end_ayah,
+        "has_istiadha": has_istiadha,
+        "has_basmala": has_basmala,
         "normalized_wav": normalized_path,
         "raw_path": raw_path,
         "filename": file.filename,
@@ -138,6 +150,10 @@ async def api_upload(
     return {
         "job_id": job_id,
         "surah_number": surah_number,
+        "start_ayah": start_ayah,
+        "end_ayah": end_ayah,
+        "has_istiadha": has_istiadha,
+        "has_basmala": has_basmala,
         "filename": file.filename,
         "duration_sec": duration_sec,
         "duration_formatted": duration_str,
@@ -173,7 +189,15 @@ def api_suggest_splits(payload: Dict[str, Any]):
         logger.error(f"Error suggesting splits: {e}")
         raise HTTPException(status_code=500, detail=str(e))
 
-def _run_alignment_task(job_id: str, split_points: List[float], recitation_start_sec: Optional[float] = None):
+def _run_alignment_task(
+    job_id: str,
+    split_points: List[float],
+    recitation_start_sec: Optional[float] = None,
+    start_ayah: int = 1,
+    end_ayah: Optional[int] = None,
+    has_istiadha: bool = True,
+    has_basmala: bool = True
+):
     """Background worker for alignment."""
     job = JOBS.get(job_id)
     if not job:
@@ -206,7 +230,11 @@ def _run_alignment_task(job_id: str, split_points: List[float], recitation_start
             surah_number=surah_number,
             parts_meta=parts_meta,
             progress_callback=progress_callback,
-            recitation_start_sec=recitation_start_sec
+            recitation_start_sec=recitation_start_sec,
+            start_ayah=start_ayah,
+            end_ayah=end_ayah,
+            expect_istiadha=has_istiadha,
+            expect_basmala=has_basmala
         )
 
         job["result"] = result
@@ -215,7 +243,8 @@ def _run_alignment_task(job_id: str, split_points: List[float], recitation_start
         job["message"] = "Alignment finished successfully!"
 
         # Save to outputs directory
-        out_path = os.path.join(OUTPUTS_DIR, f"surah_{surah_number}_timestamps.json")
+        suffix = f"_ayahs_{start_ayah}_to_{end_ayah}" if (start_ayah > 1 or end_ayah) else ""
+        out_path = os.path.join(OUTPUTS_DIR, f"surah_{surah_number}{suffix}_timestamps.json")
         with open(out_path, "w", encoding="utf-8") as f:
             json.dump(result, f, ensure_ascii=False, indent=2)
         job["output_file"] = out_path
@@ -248,12 +277,28 @@ def api_start_align(req: AlignRequest, background_tasks: BackgroundTasks):
     job["stage"] = "starting"
     job["message"] = "Starting alignment pipeline..."
 
-    background_tasks.add_task(_run_alignment_task, job_id, req.split_points, req.recitation_start_sec)
+    start_ayah = req.start_ayah if req.start_ayah is not None else job.get("start_ayah", 1)
+    end_ayah = req.end_ayah if req.end_ayah is not None else job.get("end_ayah", None)
+    has_istiadha = req.has_istiadha if req.has_istiadha is not None else job.get("has_istiadha", True)
+    has_basmala = req.has_basmala if req.has_basmala is not None else job.get("has_basmala", True)
+
+    background_tasks.add_task(
+        _run_alignment_task,
+        job_id,
+        req.split_points,
+        req.recitation_start_sec,
+        start_ayah,
+        end_ayah,
+        has_istiadha,
+        has_basmala
+    )
 
     return {
         "status": "started",
         "job_id": job_id,
-        "parts_count": len(req.split_points) + 1
+        "parts_count": len(req.split_points) + 1,
+        "start_ayah": start_ayah,
+        "end_ayah": end_ayah
     }
 
 @app.get("/api/progress/{job_id}")
