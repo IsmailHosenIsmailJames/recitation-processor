@@ -122,10 +122,29 @@ export async function startMultiAlignment(payload: MultiSegmentAlignRequestPaylo
   }
 }
 
-export async function fetchAlignmentResult(jobId: string): Promise<AlignmentResult> {
-  const res = await fetch(`/api/result/${jobId}`);
-  if (!res.ok) throw new Error('Could not fetch alignment result JSON');
-  return res.json();
+export async function fetchAlignmentResult(jobId: string, maxAttempts = 30): Promise<AlignmentResult> {
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    const res = await fetch(`/api/result/${jobId}`);
+    if (!res.ok) {
+      if (res.status === 404) throw new Error('Job not found');
+      if (res.status >= 500) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err.detail || 'Alignment job failed on server');
+      }
+    }
+    const data = await res.json();
+    // If backend returns 202 Accepted or still reports processing/running, retry after 1s
+    if (res.status === 202 || data.status === 'processing' || data.status === 'running') {
+      await new Promise(r => setTimeout(r, 1000));
+      continue;
+    }
+    // Validate we received an actual alignment result payload
+    if (data && (data.ayahs || data.all_ayahs || data.segments)) {
+      return data as AlignmentResult;
+    }
+    await new Promise(r => setTimeout(r, 1000));
+  }
+  throw new Error('Alignment processing timed out on server');
 }
 
 export function subscribeToProgress(

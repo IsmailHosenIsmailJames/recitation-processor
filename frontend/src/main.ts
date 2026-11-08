@@ -1389,7 +1389,10 @@ document.addEventListener('DOMContentLoaded', async () => {
 
         updateStageCards(data.stage, percent);
 
-        if (data.stage === 'complete' || percent >= 100) {
+        // Only transition to Step 4 when alignment has genuinely completed 100%
+        const isJobComplete = (data.stage === 'complete' || data.stage === 'completed') && (percent >= 98 || (data.percent || 0) >= 100);
+
+        if (isJobComplete || percent >= 100) {
           if (progressEventSource) {
             progressEventSource.close();
             progressEventSource = null;
@@ -1456,11 +1459,14 @@ document.addEventListener('DOMContentLoaded', async () => {
       jsonPreviewText.textContent = JSON.stringify(result, null, 2);
 
       if (result.mode === 'salat_jammat' || (result.segments && result.segments.length > 0)) {
-        karaokeSurahTitle.textContent = `🕌 Salat Jama'ah Recitation (${result.segments?.length || 0} Segments)`;
+        const segCount = result.segments?.length || 0;
+        karaokeSurahTitle.textContent = `🕌 Salat Jama'ah Recitation (${segCount} Segment${segCount !== 1 ? 's' : ''})`;
       } else if (result.is_partial && result.start_ayah && result.end_ayah) {
-        karaokeSurahTitle.textContent = `${result.surah_number}. ${result.surah_name_en} (${result.surah_name_ar}) — Ayahs ${result.start_ayah} to ${result.end_ayah}`;
+        karaokeSurahTitle.textContent = `${result.surah_number || ''}. ${result.surah_name_en || 'Recitation'} (${result.surah_name_ar || ''}) — Ayahs ${result.start_ayah} to ${result.end_ayah}`;
+      } else if (result.surah_number) {
+        karaokeSurahTitle.textContent = `${result.surah_number}. ${result.surah_name_en || ''} (${result.surah_name_ar || ''})`;
       } else {
-        karaokeSurahTitle.textContent = `${result.surah_number}. ${result.surah_name_en} (${result.surah_name_ar})`;
+        karaokeSurahTitle.textContent = `Quran Recitation Playback`;
       }
 
       const activeMedia: HTMLMediaElement = (state.isVideo && karaokeVideo && state.videoUrl) ? karaokeVideo : karaokeAudio;
@@ -1469,6 +1475,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         karaokeVideoContainer?.classList.remove('hidden');
         toggleVideoBtn?.classList.remove('hidden');
         karaokeVideo.src = state.videoUrl;
+        karaokeVideo.controls = true;
         karaokeAudio.pause();
         karaokeAudio.src = '';
       } else {
@@ -1481,7 +1488,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         }
       }
 
-      karaokeTotalTime.textContent = formatTime(result.total_duration_ms / 1000);
+      karaokeTotalTime.textContent = formatTime((result.total_duration_ms || 0) / 1000);
 
       const activeAyahs = (result.all_ayahs && result.all_ayahs.length > 0) ? result.all_ayahs : (result.ayahs || []);
       renderKaraokeAyahs(karaokeAyahsContainer, activeAyahs, result.preamble || null, result.segments);
@@ -1498,6 +1505,20 @@ document.addEventListener('DOMContentLoaded', async () => {
     const isHidden = karaokeVideoContainer.classList.toggle('hidden');
     if (toggleVideoBtnText) {
       toggleVideoBtnText.textContent = isHidden ? 'Show Video' : 'Hide Video';
+    }
+  });
+
+  karaokeVideo?.addEventListener('click', (e) => {
+    if (!karaokeVideo) return;
+    // Toggle play/pause if user taps video directly
+    const rect = karaokeVideo.getBoundingClientRect();
+    const clickY = (e as MouseEvent).clientY - rect.top;
+    if (clickY < rect.height - 45) {
+      if (karaokeVideo.paused) {
+        karaokeVideo.play();
+      } else {
+        karaokeVideo.pause();
+      }
     }
   });
 

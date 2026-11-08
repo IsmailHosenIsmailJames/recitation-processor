@@ -207,6 +207,7 @@ async def api_upload(
         "is_video": is_video,
         "media_type": "video" if is_video else "audio",
         "video_url": f"/api/video/{job_id}" if is_video else None,
+        "audio_url": f"/api/audio/{job_id}",
         "duration_sec": duration_sec,
         "duration_formatted": duration_str,
         "status": "ready_for_splitting",
@@ -229,6 +230,7 @@ async def api_upload(
         "is_video": is_video,
         "media_type": "video" if is_video else "audio",
         "video_url": f"/api/video/{job_id}" if is_video else None,
+        "audio_url": f"/api/audio/{job_id}",
         "duration_sec": duration_sec,
         "duration_formatted": duration_str,
         "audio_url": f"/api/audio/{job_id}"
@@ -342,8 +344,11 @@ def _run_alignment_task(
 
         result["is_video"] = job.get("is_video", False)
         result["video_url"] = job.get("video_url")
+        result["audio_url"] = f"/api/audio/{job_id}"
+        result["filename"] = job.get("filename")
         job["result"] = result
         job["status"] = "completed"
+        job["stage"] = "complete"
         job["progress"] = 100
         job["message"] = "Alignment finished successfully!"
 
@@ -355,7 +360,7 @@ def _run_alignment_task(
         job["output_file"] = out_path
 
         if queue is not None:
-            loop.run_until_complete(queue.put({"stage": "completed", "percent": 100, "message": "All done!"}))
+            loop.run_until_complete(queue.put({"stage": "complete", "percent": 100, "message": "All done!"}))
 
     except Exception as e:
         logger.error(f"Job {job_id} failed: {e}", exc_info=True)
@@ -447,11 +452,12 @@ def _run_multi_segment_alignment_task(
 
         result["is_video"] = job.get("is_video", False)
         result["video_url"] = job.get("video_url")
-        result["audio_url"] = job.get("audio_url")
+        result["audio_url"] = f"/api/audio/{job_id}"
         result["filename"] = job.get("filename")
 
         job["result"] = result
         job["status"] = "completed"
+        job["stage"] = "complete"
         job["progress"] = 100
         job["message"] = "Salat alignment finished successfully!"
 
@@ -461,7 +467,7 @@ def _run_multi_segment_alignment_task(
         job["output_file"] = out_path
 
         if queue is not None:
-            loop.run_until_complete(queue.put({"stage": "completed", "percent": 100, "message": "All done!"}))
+            loop.run_until_complete(queue.put({"stage": "complete", "percent": 100, "message": "All done!"}))
 
     except Exception as e:
         logger.error(f"Multi-segment job {job_id} failed: {e}", exc_info=True)
@@ -553,6 +559,8 @@ def api_get_result(job_id: str):
     if job_id not in JOBS:
         raise HTTPException(status_code=404, detail="Job not found")
     job = JOBS[job_id]
+    if job.get("status") == "failed":
+        raise HTTPException(status_code=500, detail=job.get("error") or job.get("message", "Alignment failed"))
     if job.get("status") != "completed" or not job.get("result"):
         return JSONResponse(status_code=202, content={"status": job.get("status", "processing"), "message": job.get("message", "")})
     return job["result"]

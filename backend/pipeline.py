@@ -1059,8 +1059,13 @@ def run_multi_segment_pipeline(
                 sub_pct = p_info.get("percent", 0)
                 curr_pct = b_pct + int((sub_pct / 100.0) * p_span)
                 sub_msg = p_info.get("message", "")
+                sub_stage = p_info.get("stage", "aligning")
+                # Prevent intermediate segments from signaling overall job completion
+                if sub_stage in ("complete", "completed"):
+                    sub_stage = "aligning"
+                    sub_msg = f"Segment {seg_idx + 1}/{total_segments} aligned"
                 notify(
-                    p_info.get("stage", "aligning"),
+                    sub_stage,
                     min(96, curr_pct),
                     f"[{seg_idx + 1}/{total_segments}] {s_label}: {sub_msg}",
                     extra={
