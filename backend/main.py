@@ -22,7 +22,8 @@ from backend.audio_utils import (
     format_duration,
     normalize_to_16k_wav,
     suggest_split_points,
-    slice_audio_into_parts
+    slice_audio_into_parts,
+    is_video_file
 )
 from backend.pipeline import run_alignment_pipeline, get_models_info, invalidate_model_cache
 
@@ -147,10 +148,11 @@ async def api_upload(
 
     chosen_model = model_choice or get_default_model_choice()
     orig_ext = os.path.splitext(file.filename)[1].lower() or ".mp3"
+    is_video = is_video_file(file.filename)
     raw_path = os.path.join(job_dir, f"original{orig_ext}")
     normalized_path = os.path.join(job_dir, "normalized_16k.wav")
 
-    logger.info(f"Uploading file '{file.filename}' for Surah {surah_number} (Ayahs {start_ayah}-{end_ayah}, model '{chosen_model}') job {job_id}...")
+    logger.info(f"Uploading file '{file.filename}' (is_video={is_video}) for Surah {surah_number} (Ayahs {start_ayah}-{end_ayah}, model '{chosen_model}') job {job_id}...")
     with open(raw_path, "wb") as f:
         while chunk := await file.read(1024 * 1024):
             f.write(chunk)
@@ -163,6 +165,7 @@ async def api_upload(
         raise HTTPException(status_code=500, detail=f"Audio processing error: {e}")
 
     duration_str = format_duration(duration_sec)
+    msg_media = "Video audio extracted" if is_video else "Audio normalized"
 
     JOBS[job_id] = {
         "job_id": job_id,
@@ -175,12 +178,15 @@ async def api_upload(
         "normalized_wav": normalized_path,
         "raw_path": raw_path,
         "filename": file.filename,
+        "is_video": is_video,
+        "media_type": "video" if is_video else "audio",
+        "video_url": f"/api/video/{job_id}" if is_video else None,
         "duration_sec": duration_sec,
         "duration_formatted": duration_str,
         "status": "ready_for_splitting",
         "progress": 0,
         "stage": "idle",
-        "message": f"Audio normalized ({duration_str}). Model: {chosen_model}.",
+        "message": f"{msg_media} ({duration_str}). Model: {chosen_model}.",
         "result": None,
         "events": asyncio.Queue()
     }
@@ -194,12 +200,15 @@ async def api_upload(
         "has_basmala": has_basmala,
         "model_choice": chosen_model,
         "filename": file.filename,
+        "is_video": is_video,
+        "media_type": "video" if is_video else "audio",
+        "video_url": f"/api/video/{job_id}" if is_video else None,
         "duration_sec": duration_sec,
         "duration_formatted": duration_str,
         "audio_url": f"/api/audio/{job_id}"
     }
 
-@app.get("/api/audio/{job_id}")
+@app.api_route("/api/audio/{job_id}", methods=["GET", "HEAD"])
 def api_serve_audio(job_id: str):
     """Streams the normalized WAV audio for WaveSurfer playback with range support."""
     if job_id not in JOBS:
@@ -208,6 +217,30 @@ def api_serve_audio(job_id: str):
     if not os.path.exists(audio_path):
         raise HTTPException(status_code=404, detail="Audio file not found on disk")
     return FileResponse(audio_path, media_type="audio/wav")
+
+@app.api_route("/api/video/{job_id}", methods=["GET", "HEAD"])
+def api_serve_video(job_id: str):
+    """Streams the uploaded video file for synchronized video recitation playback."""
+    if job_id not in JOBS:
+        raise HTTPException(status_code=404, detail="Job not found")
+    job = JOBS[job_id]
+    raw_path = job["raw_path"]
+    if not os.path.exists(raw_path):
+        raise HTTPException(status_code=404, detail="Video file not found on disk")
+    
+    ext = os.path.splitext(raw_path)[1].lower()
+    mime_types = {
+        ".mp4": "video/mp4",
+        ".webm": "video/webm",
+        ".mov": "video/quicktime",
+        ".mkv": "video/x-matroska",
+        ".m4v": "video/mp4",
+        ".avi": "video/x-msvideo",
+        ".3gp": "video/3gpp",
+        ".flv": "video/x-flv"
+    }
+    media_type = mime_types.get(ext, "video/mp4")
+    return FileResponse(raw_path, media_type=media_type)
 
 @app.post("/api/suggest-splits")
 def api_suggest_splits(payload: Dict[str, Any]):
@@ -281,6 +314,8 @@ def _run_alignment_task(
             model_choice=chosen_model
         )
 
+        result["is_video"] = job.get("is_video", False)
+        result["video_url"] = job.get("video_url")
         job["result"] = result
         job["status"] = "completed"
         job["progress"] = 100

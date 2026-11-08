@@ -43,6 +43,8 @@ export interface AlignmentResult {
   total_duration_ms: number;
   parts_processed: number;
   model_used: string;
+  is_video?: boolean;
+  video_url?: string | null;
   preamble: PreambleMeta;
   ayahs: AyahTimestamp[];
 }

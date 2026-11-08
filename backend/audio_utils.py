@@ -8,9 +8,36 @@ from typing import List, Dict, Any, Tuple, Optional
 
 logger = logging.getLogger(__name__)
 
+VIDEO_EXTENSIONS = {".mp4", ".mkv", ".webm", ".mov", ".avi", ".m4v", ".3gp", ".flv", ".ts", ".mts", ".wmv"}
+AUDIO_EXTENSIONS = {".mp3", ".wav", ".m4a", ".flac", ".ogg", ".opus", ".aac", ".wma"}
+
 def check_ffmpeg_installed() -> bool:
     """Verifies ffmpeg is installed and callable on PATH."""
     return shutil.which("ffmpeg") is not None and shutil.which("ffprobe") is not None
+
+def is_video_file(file_path: str) -> bool:
+    """Checks if a file extension corresponds to a video format."""
+    ext = os.path.splitext(file_path)[1].lower()
+    return ext in VIDEO_EXTENSIONS
+
+def has_audio_stream(file_path: str) -> bool:
+    """Checks whether the media file contains at least one audio stream."""
+    if not os.path.exists(file_path):
+        return False
+    cmd = [
+        "ffprobe",
+        "-v", "error",
+        "-select_streams", "a",
+        "-show_entries", "stream=codec_type",
+        "-of", "csv=p=0",
+        file_path
+    ]
+    try:
+        res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        return "audio" in res.stdout.lower()
+    except Exception as e:
+        logger.warning(f"ffprobe audio stream check failed for {file_path}: {e}")
+        return True  # Fallback to let ffmpeg attempt conversion
 
 def get_audio_duration_sec(audio_path: str) -> float:
     """Gets audio duration in seconds using ffprobe."""
@@ -37,13 +64,21 @@ def format_duration(seconds: float) -> str:
 
 def normalize_to_16k_wav(input_path: str, output_path: str) -> str:
     """
-    Converts any input audio file (.mp3, .wav, .m4a, .flac, .ogg, .opus)
+    Converts any input audio or video file (.mp3, .wav, .m4a, .mp4, .mkv, .webm, .mov, etc.)
     to standard 16 kHz, 16-bit Mono PCM WAV:
-    ffmpeg -y -i input.ext -ac 1 -ar 16000 -acodec pcm_s16le normalized_16k.wav
+    ffmpeg -y -i input.ext -vn -ac 1 -ar 16000 -acodec pcm_s16le normalized_16k.wav
+    Discards video frames (-vn) and extracts pristine audio track.
     Eliminates MP3 codec delay and variable-bitrate seeking drift.
     """
     if not check_ffmpeg_installed():
         raise RuntimeError("ffmpeg is required but not found in PATH.")
+
+    if not os.path.exists(input_path):
+        raise FileNotFoundError(f"Input file not found: {input_path}")
+
+    # Check that media has an audio stream
+    if not has_audio_stream(input_path):
+        raise ValueError("The selected file does not contain any audio stream. Please select an audio or video file with recitation sound.")
 
     os.makedirs(os.path.dirname(os.path.abspath(output_path)), exist_ok=True)
 
@@ -51,16 +86,17 @@ def normalize_to_16k_wav(input_path: str, output_path: str) -> str:
         "ffmpeg",
         "-y",
         "-i", input_path,
+        "-vn",
         "-ac", "1",
         "-ar", "16000",
         "-acodec", "pcm_s16le",
         output_path
     ]
-    logger.info(f"Running audio normalization: {' '.join(cmd)}")
+    logger.info(f"Running audio normalization/extraction: {' '.join(cmd)}")
     result = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     if result.returncode != 0:
         logger.error(f"FFmpeg error: {result.stderr}")
-        raise RuntimeError(f"FFmpeg normalization failed: {result.stderr}")
+        raise RuntimeError(f"FFmpeg audio extraction failed: {result.stderr}")
 
     return output_path
 

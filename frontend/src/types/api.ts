@@ -62,6 +62,9 @@ export interface UploadResponse {
   has_basmala: boolean;
   model_choice?: string;
   filename: string;
+  is_video?: boolean;
+  media_type?: string;
+  video_url?: string | null;
   duration_sec: number;
   duration_formatted: string;
   audio_url: string;
@@ -113,6 +116,8 @@ export interface StudioState {
   audioDurationSec: number;
   audioDurationFormatted: string;
   audioUrl: string | null;
+  isVideo: boolean;
+  videoUrl: string | null;
   splitPoints: number[];
   surahList: SurahMeta[];
   karaokeResult: AlignmentResult | null;

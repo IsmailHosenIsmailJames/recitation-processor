@@ -132,7 +132,7 @@ export function renderKaraokeAyahs(
 let cleanupPreviousSync: (() => void) | null = null;
 
 export function setupKaraokeSync(
-  audioEl: HTMLAudioElement,
+  mediaEl: HTMLMediaElement,
   playBtn: HTMLButtonElement,
   currentTimeEl: HTMLElement,
   seekSlider: HTMLInputElement,
@@ -150,10 +150,10 @@ export function setupKaraokeSync(
   const root = containerEl || document;
 
   const onPlayBtnClick = () => {
-    if (audioEl.paused) {
-      audioEl.play();
+    if (mediaEl.paused) {
+      mediaEl.play();
     } else {
-      audioEl.pause();
+      mediaEl.pause();
     }
   };
 
@@ -175,18 +175,18 @@ export function setupKaraokeSync(
 
   const onSeekInput = (e: Event) => {
     const target = e.target as HTMLInputElement;
-    if (audioEl.duration) {
-      audioEl.currentTime = (parseFloat(target.value) / 100) * audioEl.duration;
+    if (mediaEl.duration) {
+      mediaEl.currentTime = (parseFloat(target.value) / 100) * mediaEl.duration;
     }
   };
 
   const onTimeUpdate = () => {
-    const curSec = audioEl.currentTime;
+    const curSec = mediaEl.currentTime;
     const curMs = curSec * 1000;
     currentTimeEl.textContent = formatTime(curSec);
 
-    if (audioEl.duration) {
-      seekSlider.value = String((curSec / audioEl.duration) * 100);
+    if (mediaEl.duration) {
+      seekSlider.value = String((curSec / mediaEl.duration) * 100);
     }
 
     // 1. Locate active Ayah
@@ -240,18 +240,18 @@ export function setupKaraokeSync(
   };
 
   playBtn.addEventListener('click', onPlayBtnClick);
-  audioEl.addEventListener('play', onAudioPlay);
-  audioEl.addEventListener('pause', onAudioPause);
-  audioEl.addEventListener('ended', onAudioEnded);
-  audioEl.addEventListener('timeupdate', onTimeUpdate);
+  mediaEl.addEventListener('play', onAudioPlay);
+  mediaEl.addEventListener('pause', onAudioPause);
+  mediaEl.addEventListener('ended', onAudioEnded);
+  mediaEl.addEventListener('timeupdate', onTimeUpdate);
   seekSlider.addEventListener('input', onSeekInput);
 
   cleanupPreviousSync = () => {
     playBtn.removeEventListener('click', onPlayBtnClick);
-    audioEl.removeEventListener('play', onAudioPlay);
-    audioEl.removeEventListener('pause', onAudioPause);
-    audioEl.removeEventListener('ended', onAudioEnded);
-    audioEl.removeEventListener('timeupdate', onTimeUpdate);
+    mediaEl.removeEventListener('play', onAudioPlay);
+    mediaEl.removeEventListener('pause', onAudioPause);
+    mediaEl.removeEventListener('ended', onAudioEnded);
+    mediaEl.removeEventListener('timeupdate', onTimeUpdate);
     seekSlider.removeEventListener('input', onSeekInput);
     root.querySelectorAll('.word-active').forEach((el) => el.classList.remove('word-active'));
     root.querySelectorAll('.ayah-active').forEach((el) => el.classList.remove('ayah-active'));

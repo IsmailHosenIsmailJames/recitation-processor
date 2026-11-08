@@ -44,6 +44,8 @@ document.addEventListener('DOMContentLoaded', async () => {
     audioDurationSec: 0,
     audioDurationFormatted: '00:00:00',
     audioUrl: null,
+    isVideo: false,
+    videoUrl: null,
     splitPoints: [],
     surahList: [],
     karaokeResult: null,
@@ -186,6 +188,10 @@ document.addEventListener('DOMContentLoaded', async () => {
   const karaokeTotalTime = document.getElementById('karaokeTotalTime') as HTMLElement;
   const karaokeSeekSlider = document.getElementById('karaokeSeekSlider') as HTMLInputElement;
   const karaokeAudio = document.getElementById('karaokeAudio') as HTMLAudioElement;
+  const karaokeVideoContainer = document.getElementById('karaokeVideoContainer') as HTMLElement | null;
+  const karaokeVideo = document.getElementById('karaokeVideo') as HTMLVideoElement | null;
+  const toggleVideoBtn = document.getElementById('toggleVideoBtn') as HTMLButtonElement | null;
+  const toggleVideoBtnText = document.getElementById('toggleVideoBtnText') as HTMLElement | null;
   const karaokeAyahsContainer = document.getElementById('karaokeAyahsContainer') as HTMLElement;
   const downloadJsonBtn = document.getElementById('downloadJsonBtn') as HTMLAnchorElement;
   const toggleJsonBtn = document.getElementById('toggleJsonBtn') as HTMLButtonElement;
@@ -195,11 +201,12 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   // Window global handlers for inline onclicks
   window.seekToMs = (ms: number) => {
-    if (karaokeAudio) {
-      karaokeAudio.currentTime = ms / 1000.0;
+    const activeMedia: HTMLMediaElement = (state.isVideo && karaokeVideo && state.videoUrl) ? karaokeVideo : karaokeAudio;
+    if (activeMedia) {
+      activeMedia.currentTime = ms / 1000.0;
       karaokeAyahsContainer.querySelectorAll('.word-active').forEach(el => el.classList.remove('word-active'));
       karaokeAyahsContainer.querySelectorAll('.ayah-active').forEach(el => el.classList.remove('ayah-active'));
-      karaokeAudio.play();
+      activeMedia.play();
     }
   };
 
@@ -718,9 +725,19 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
   });
 
+  function isVideoFileName(filename: string): boolean {
+    const ext = filename.slice(filename.lastIndexOf('.')).toLowerCase();
+    return ['.mp4', '.mkv', '.webm', '.mov', '.avi', '.m4v', '.3gp', '.flv', '.ts', '.wmv'].includes(ext);
+  }
+
   function handleFileSelected(file: File): void {
+    const isVideo = isVideoFileName(file.name);
     fileNameDisplay.textContent = `${file.name} (${(file.size / (1024 * 1024)).toFixed(2)} MB)`;
-    filePromptText.innerHTML = `<span class="text-emerald-400 font-semibold">✓ Audio file selected</span>`;
+    if (isVideo) {
+      filePromptText.innerHTML = `<span class="text-emerald-400 font-semibold">✓ Video file selected (audio track will be extracted)</span>`;
+    } else {
+      filePromptText.innerHTML = `<span class="text-emerald-400 font-semibold">✓ Audio file selected</span>`;
+    }
   }
 
   // Submit audio upload
@@ -728,15 +745,16 @@ document.addEventListener('DOMContentLoaded', async () => {
     e.preventDefault();
     const files = audioFileInput.files;
     if (!files || files.length === 0) {
-      alert('Please select an audio file first.');
+      alert('Please select an audio or video recitation file first.');
       return;
     }
 
     const file = files[0];
+    const isVideo = isVideoFileName(file.name);
 
     uploadBtn.disabled = true;
     uploadBtnSpinner.classList.remove('hidden');
-    uploadBtnText.textContent = 'Normalizing audio via FFmpeg...';
+    uploadBtnText.textContent = isVideo ? 'Extracting audio from video via FFmpeg...' : 'Normalizing audio via FFmpeg...';
 
     try {
       const data = await uploadAudioFile(
@@ -752,6 +770,8 @@ document.addEventListener('DOMContentLoaded', async () => {
       state.audioDurationSec = data.duration_sec;
       state.audioDurationFormatted = data.duration_formatted;
       state.audioUrl = data.audio_url;
+      state.isVideo = Boolean(data.is_video);
+      state.videoUrl = data.video_url || null;
 
       // Update Step 3 Summary badge
       updateStep3Summary();
@@ -1041,6 +1061,11 @@ document.addEventListener('DOMContentLoaded', async () => {
       const result: AlignmentResult = await fetchAlignmentResult(state.jobId!);
       state.karaokeResult = result;
 
+      if (result.is_video !== undefined) {
+        state.isVideo = Boolean(result.is_video);
+        state.videoUrl = result.video_url || state.videoUrl;
+      }
+
       step4ProgressSection.classList.add('hidden');
       step4VerifySection.classList.remove('hidden');
       step4VerifySection.scrollIntoView({ behavior: 'smooth' });
@@ -1054,16 +1079,43 @@ document.addEventListener('DOMContentLoaded', async () => {
       } else {
         karaokeSurahTitle.textContent = `${result.surah_number}. ${result.surah_name_en} (${result.surah_name_ar})`;
       }
-      karaokeAudio.src = state.audioUrl!;
+
+      const activeMedia: HTMLMediaElement = (state.isVideo && karaokeVideo && state.videoUrl) ? karaokeVideo : karaokeAudio;
+
+      if (state.isVideo && karaokeVideo && state.videoUrl) {
+        karaokeVideoContainer?.classList.remove('hidden');
+        toggleVideoBtn?.classList.remove('hidden');
+        karaokeVideo.src = state.videoUrl;
+        karaokeAudio.pause();
+        karaokeAudio.src = '';
+      } else {
+        karaokeVideoContainer?.classList.add('hidden');
+        toggleVideoBtn?.classList.add('hidden');
+        karaokeAudio.src = state.audioUrl!;
+        if (karaokeVideo) {
+          karaokeVideo.pause();
+          karaokeVideo.src = '';
+        }
+      }
+
       karaokeTotalTime.textContent = formatTime(result.total_duration_ms / 1000);
 
       renderKaraokeAyahs(karaokeAyahsContainer, result.ayahs, result.preamble);
-      setupKaraokeSync(karaokeAudio, karaokePlayBtn, karaokeCurrentTime, karaokeSeekSlider, result.ayahs, karaokeAyahsContainer);
+      setupKaraokeSync(activeMedia, karaokePlayBtn, karaokeCurrentTime, karaokeSeekSlider, result.ayahs, karaokeAyahsContainer);
     } catch (err: any) {
       console.error(err);
       alert('Error loading alignment result: ' + err.message);
     }
   }
+
+  // Toggle Video Recitation Player Visibility
+  toggleVideoBtn?.addEventListener('click', () => {
+    if (!karaokeVideoContainer) return;
+    const isHidden = karaokeVideoContainer.classList.toggle('hidden');
+    if (toggleVideoBtnText) {
+      toggleVideoBtnText.textContent = isHidden ? 'Show Video' : 'Hide Video';
+    }
+  });
 
   // Raw JSON Drawer Toggle
   toggleJsonBtn.addEventListener('click', () => {
