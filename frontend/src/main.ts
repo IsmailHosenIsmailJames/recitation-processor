@@ -16,6 +16,7 @@ import {
 } from './services/api.ts';
 import { WaveSurferStudioController } from './services/player.ts';
 import { formatTime, renderKaraokeAyahs, setupKaraokeSync } from './components/karaoke.ts';
+import { initTheme } from './services/theme.ts';
 
 // Extend Window object for inline HTML event handlers
 declare global {
@@ -47,6 +48,18 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   let studioPlayer: WaveSurferStudioController | null = null;
   let progressEventSource: EventSource | null = null;
+
+  // Theme Switcher Elements
+  const themeLightBtn = document.getElementById('themeLightBtn') as HTMLButtonElement | null;
+  const themeDarkBtn = document.getElementById('themeDarkBtn') as HTMLButtonElement | null;
+  const themeSystemBtn = document.getElementById('themeSystemBtn') as HTMLButtonElement | null;
+
+  // Initialize theme mode (default: system)
+  initTheme({
+    lightBtn: themeLightBtn,
+    darkBtn: themeDarkBtn,
+    systemBtn: themeSystemBtn
+  });
 
   // DOM Elements - Hardware & Surah
   const deviceBadge = document.getElementById('deviceBadge') as HTMLElement;
@@ -256,17 +269,17 @@ document.addEventListener('DOMContentLoaded', async () => {
     surahDropdownMenu.innerHTML = matches
       .map(
         (s) => `
-        <div class="surah-option px-4 py-2.5 hover:bg-slate-800/80 cursor-pointer flex items-center justify-between transition ${
-          s.number === state.surahNumber ? 'bg-emerald-500/10' : ''
+        <div class="surah-option px-4 py-2.5 hover:bg-slate-100 dark:hover:bg-slate-800/80 cursor-pointer flex items-center justify-between transition ${
+          s.number === state.surahNumber ? 'bg-emerald-50 dark:bg-emerald-500/10' : ''
         }" data-surah="${s.number}">
           <div class="flex items-center gap-2.5">
-            <span class="w-7 h-7 rounded-lg bg-emerald-500/10 text-emerald-400 font-bold font-mono flex items-center justify-center text-xs border border-emerald-500/20">${s.number}</span>
+            <span class="w-7 h-7 rounded-lg bg-emerald-500/15 dark:bg-emerald-500/20 text-emerald-700 dark:text-emerald-400 font-bold font-mono flex items-center justify-center text-xs border border-emerald-500/20">${s.number}</span>
             <div>
-              <div class="font-semibold text-white text-xs">${s.name_en}</div>
-              <div class="text-[11px] text-slate-400">${s.ayah_count} Ayahs</div>
+              <div class="font-semibold text-slate-900 dark:text-white text-xs">${s.name_en}</div>
+              <div class="text-[11px] text-slate-500 dark:text-slate-400">${s.ayah_count} Ayahs</div>
             </div>
           </div>
-          <div class="font-quran text-slate-300 text-sm">${s.name_ar}</div>
+          <div class="font-quran text-slate-700 dark:text-slate-300 text-sm">${s.name_ar}</div>
         </div>
       `
       )
@@ -338,7 +351,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   scopeFullBtn.addEventListener('click', () => {
     state.isPartial = false;
     scopeFullBtn.className = 'px-2.5 py-1 rounded-md font-medium text-slate-950 bg-emerald-400 transition';
-    scopePartialBtn.className = 'px-2.5 py-1 rounded-md font-medium text-slate-400 hover:text-white transition';
+    scopePartialBtn.className = 'px-2.5 py-1 rounded-md font-medium text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white transition';
     ayahRangeInputsContainer.classList.add('hidden');
 
     const cur = state.surahList.find((s) => s.number === state.surahNumber);
@@ -355,7 +368,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   scopePartialBtn.addEventListener('click', () => {
     state.isPartial = true;
     scopePartialBtn.className = 'px-2.5 py-1 rounded-md font-medium text-slate-950 bg-emerald-400 transition';
-    scopeFullBtn.className = 'px-2.5 py-1 rounded-md font-medium text-slate-400 hover:text-white transition';
+    scopeFullBtn.className = 'px-2.5 py-1 rounded-md font-medium text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white transition';
     ayahRangeInputsContainer.classList.remove('hidden');
 
     updateAyahRangeBadge();
@@ -653,24 +666,24 @@ document.addEventListener('DOMContentLoaded', async () => {
       const partNum = i + 1;
 
       html += `
-        <tr class="hover:bg-slate-900/50 transition">
-          <td class="px-4 py-3 font-semibold text-emerald-400">Part ${partNum}</td>
+        <tr class="hover:bg-slate-50 dark:hover:bg-slate-900/50 transition">
+          <td class="px-4 py-3 font-semibold text-emerald-600 dark:text-emerald-400">Part ${partNum}</td>
           <td class="px-4 py-3">${formatTime(pStart)}</td>
           <td class="px-4 py-3">${formatTime(pEnd)}</td>
-          <td class="px-4 py-3 text-slate-400">${formatTime(pDur)}</td>
+          <td class="px-4 py-3 text-slate-500 dark:text-slate-400">${formatTime(pDur)}</td>
           <td class="px-4 py-3 space-x-2">
-            <button class="preview-btn text-xs bg-slate-800 hover:bg-slate-700 px-2 py-1 rounded" onclick="window.previewSlice(${pStart}, ${Math.min(pStart + 3, pEnd)})">
+            <button class="preview-btn text-xs bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 px-2 py-1 rounded transition" onclick="window.previewSlice(${pStart}, ${Math.min(pStart + 3, pEnd)})">
               ▶ First 3s
             </button>
-            <button class="preview-btn text-xs bg-slate-800 hover:bg-slate-700 px-2 py-1 rounded" onclick="window.previewSlice(${Math.max(pStart, pEnd - 3)}, ${pEnd})">
+            <button class="preview-btn text-xs bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 px-2 py-1 rounded transition" onclick="window.previewSlice(${Math.max(pStart, pEnd - 3)}, ${pEnd})">
               ▶ Last 3s
             </button>
           </td>
           <td class="px-4 py-3 text-right">
             ${
               i < state.splitPoints.length
-                ? `<button class="text-rose-400 hover:text-rose-300 text-xs px-2 py-1 rounded bg-rose-500/10 hover:bg-rose-500/20" onclick="window.removeSplit(${i})">Remove Split</button>`
-                : `<span class="text-slate-500 text-xs">End of audio</span>`
+                ? `<button class="text-rose-600 dark:text-rose-400 hover:text-rose-700 dark:hover:text-rose-300 text-xs px-2 py-1 rounded bg-rose-50 dark:bg-rose-500/10 hover:bg-rose-100 dark:hover:bg-rose-500/20 transition" onclick="window.removeSplit(${i})">Remove Split</button>`
+                : `<span class="text-slate-400 dark:text-slate-500 text-xs">End of audio</span>`
             }
           </td>
         </tr>

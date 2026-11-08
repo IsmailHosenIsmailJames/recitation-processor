@@ -1,10 +1,23 @@
 <!DOCTYPE html>
-<html lang="en" class="dark">
+<html lang="en">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Quran Audio Forced Aligner & Timestamp Studio</title>
   
+  <!-- Early Theme Initialization to Prevent Flash of Wrong Theme (FOUC) -->
+  <script>
+    (function() {
+      const stored = localStorage.getItem('theme_preference') || 'system';
+      const isDark = stored === 'dark' || (stored === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches);
+      if (isDark) {
+        document.documentElement.classList.add('dark');
+      } else {
+        document.documentElement.classList.remove('dark');
+      }
+    })();
+  </script>
+
   <!-- Tailwind CSS -->
   <script src="https://cdn.tailwindcss.com"></script>
   <script>
@@ -46,32 +59,49 @@
   <!-- Custom CSS -->
   <link rel="stylesheet" href="./style.css">
 </head>
-<body class="bg-slate-950 text-slate-100 min-h-screen flex flex-col font-sans antialiased selection:bg-emerald-500 selection:text-white">
+<body class="bg-slate-100 dark:bg-slate-950 text-slate-800 dark:text-slate-100 min-h-screen flex flex-col font-sans antialiased selection:bg-emerald-500 selection:text-white transition-colors duration-200">
 
   <!-- Top Navigation / Header -->
-  <header class="border-b border-slate-800 bg-slate-900/80 backdrop-blur sticky top-0 z-40">
-    <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between">
+  <header class="border-b border-slate-200 dark:border-slate-800 bg-white/80 dark:bg-slate-900/80 backdrop-blur sticky top-0 z-40 transition-colors duration-200">
+    <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-3">
       <div class="flex items-center space-x-3">
-        <div class="w-10 h-10 rounded-xl bg-gradient-to-br from-emerald-500 to-teal-700 flex items-center justify-center shadow-lg shadow-emerald-500/20">
+        <div class="w-10 h-10 rounded-xl bg-gradient-to-br from-emerald-500 to-teal-700 flex items-center justify-center shadow-lg shadow-emerald-500/20 flex-shrink-0">
           <span class="text-xl">📖</span>
         </div>
         <div>
-          <h1 class="text-lg font-bold tracking-tight text-white flex items-center gap-2">
+          <h1 class="text-lg font-bold tracking-tight text-slate-900 dark:text-white flex items-center gap-2">
             Quran Audio Forced Aligner
-            <span class="text-xs px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">Studio 2.0</span>
+            <span class="text-xs px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20">Studio 2.0</span>
           </h1>
-          <p class="text-xs text-slate-400">Word-by-Word Alignment & Timestamp Generation</p>
+          <p class="text-xs text-slate-500 dark:text-slate-400">Word-by-Word Alignment & Timestamp Generation</p>
         </div>
       </div>
 
-      <!-- Hardware & Status Badges -->
-      <div class="flex items-center space-x-3 text-xs">
-        <div id="deviceBadge" class="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800 border border-slate-700 text-slate-300">
-          <span class="inline-block w-2 h-2 rounded-full bg-amber-400 animate-pulse"></span>
+      <!-- Controls: Theme Switcher & Hardware Badges -->
+      <div class="flex items-center space-x-2.5 text-xs">
+        
+        <!-- Theme Mode Switcher (Light / Dark / System) -->
+        <div id="themeSwitcher" class="flex items-center p-0.5 rounded-xl bg-slate-200/80 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-xs shadow-inner">
+          <button type="button" id="themeLightBtn" class="theme-btn px-2.5 py-1 rounded-lg flex items-center gap-1.5 font-medium transition-all text-slate-600 dark:text-slate-400 hover:text-slate-950 dark:hover:text-white" title="Light theme" aria-label="Light theme">
+            <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 3v1m0 16v1m9-9h-1M4 12H3m15.364 6.364l-.707-.707M6.343 6.343l-.707-.707m12.728 0l-.707.707M6.343 17.657l-.707.707M16 12a4 4 0 11-8 0 4 4 0 018 0z" /></svg>
+            <span class="hidden md:inline">Light</span>
+          </button>
+          <button type="button" id="themeDarkBtn" class="theme-btn px-2.5 py-1 rounded-lg flex items-center gap-1.5 font-medium transition-all text-slate-600 dark:text-slate-400 hover:text-slate-950 dark:hover:text-white" title="Dark theme" aria-label="Dark theme">
+            <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M20.354 15.354A9 9 0 018.646 3.646 9.003 9.003 0 0012 21a9.003 9.003 0 008.354-5.646z" /></svg>
+            <span class="hidden md:inline">Dark</span>
+          </button>
+          <button type="button" id="themeSystemBtn" class="theme-btn px-2.5 py-1 rounded-lg flex items-center gap-1.5 font-medium transition-all text-slate-600 dark:text-slate-400 hover:text-slate-950 dark:hover:text-white" title="System theme (default)" aria-label="System theme">
+            <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9.75 17L9 20l-1 1h8l-1-1-.75-3M3 13h18M5 17h14a2 2 0 002-2V5a2 2 0 00-2-2H5a2 2 0 00-2 2v10a2 2 0 002 2z" /></svg>
+            <span class="hidden md:inline">System</span>
+          </button>
+        </div>
+
+        <div id="deviceBadge" class="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-200/80 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300">
+          <span class="inline-block w-2 h-2 rounded-full bg-amber-500 animate-pulse"></span>
           <span>Detecting Hardware...</span>
         </div>
-        <div id="ffmpegBadge" class="hidden sm:flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800 border border-slate-700 text-slate-300">
-          <span class="text-emerald-400">✓</span> FFmpeg 16kHz Ready
+        <div id="ffmpegBadge" class="hidden sm:flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-200/80 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300">
+          <span class="text-emerald-600 dark:text-emerald-400 font-bold">✓</span> FFmpeg Ready
         </div>
       </div>
     </div>
@@ -81,14 +111,14 @@
   <main class="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-8 space-y-8">
 
     <!-- Step 1: Upload Audio & Select Surah -->
-    <section id="step1Section" class="bg-slate-900 border border-slate-800 rounded-2xl p-6 sm:p-8 shadow-xl relative overflow-hidden">
+    <section id="step1Section" class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 sm:p-8 shadow-sm dark:shadow-xl relative overflow-hidden transition-colors duration-200">
       <div class="absolute -top-24 -right-24 w-72 h-72 bg-emerald-600/10 rounded-full blur-3xl pointer-events-none"></div>
 
       <div class="flex items-center justify-between mb-6">
         <div>
-          <span class="text-xs font-semibold uppercase tracking-wider text-emerald-400">Step 1 of 4</span>
-          <h2 class="text-2xl font-bold text-white mt-1">Upload Recitation & Choose Surah</h2>
-          <p class="text-sm text-slate-400 mt-1">Select any audio format (.mp3, .wav, .m4a, .flac). Canonical Uthmani text is automatically fetched.</p>
+          <span class="text-xs font-semibold uppercase tracking-wider text-emerald-600 dark:text-emerald-400">Step 1 of 4</span>
+          <h2 class="text-2xl font-bold text-slate-900 dark:text-white mt-1">Upload Recitation & Choose Surah</h2>
+          <p class="text-sm text-slate-500 dark:text-slate-400 mt-1">Select any audio format (.mp3, .wav, .m4a, .flac). Canonical Uthmani text is automatically fetched.</p>
         </div>
       </div>
 
@@ -97,7 +127,7 @@
           
           <!-- Surah Selector with Search -->
           <div class="space-y-3">
-            <label class="block text-sm font-medium text-slate-300">
+            <label class="block text-sm font-medium text-slate-700 dark:text-slate-300">
               Select Surah (1–114)
             </label>
             <div class="relative" id="surahComboboxWrapper">
@@ -109,15 +139,15 @@
                   id="surahSearchInput" 
                   placeholder="Search Surah (e.g. 2, Baqarah, بقرة)..." 
                   autocomplete="off"
-                  class="w-full bg-slate-950 border border-slate-700 rounded-xl pl-9 pr-10 py-3.5 text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-emerald-500 font-medium text-sm transition"
+                  class="w-full bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl pl-9 pr-10 py-3.5 text-slate-900 dark:text-white placeholder-slate-400 dark:placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-emerald-500 font-medium text-sm transition"
                 >
-                <button type="button" id="surahDropdownToggleBtn" class="absolute right-0 inset-y-0 px-3.5 flex items-center text-slate-400 hover:text-white transition">
+                <button type="button" id="surahDropdownToggleBtn" class="absolute right-0 inset-y-0 px-3.5 flex items-center text-slate-400 hover:text-slate-700 dark:hover:text-white transition">
                   <svg class="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7" /></svg>
                 </button>
               </div>
 
               <!-- Searchable Dropdown Menu -->
-              <div id="surahDropdownMenu" class="hidden absolute left-0 right-0 top-full mt-1.5 bg-slate-900 border border-slate-700/80 rounded-xl shadow-2xl max-h-64 overflow-y-auto z-50 divide-y divide-slate-800/60">
+              <div id="surahDropdownMenu" class="hidden absolute left-0 right-0 top-full mt-1.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700/80 rounded-xl shadow-2xl max-h-64 overflow-y-auto z-50 divide-y divide-slate-100 dark:divide-slate-800/60">
                 <!-- Dynamically populated -->
               </div>
 
@@ -126,34 +156,34 @@
             </div>
 
             <!-- Surah Metadata Badge / Active Selection Pill -->
-            <div id="selectedSurahBadge" class="flex items-center justify-between p-3 bg-slate-950/70 border border-slate-800 rounded-xl text-xs">
+            <div id="selectedSurahBadge" class="flex items-center justify-between p-3 bg-slate-50 dark:bg-slate-950/70 border border-slate-200 dark:border-slate-800 rounded-xl text-xs">
               <div class="flex items-center gap-2.5">
-                <span id="selectedSurahNumberBadge" class="px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-400 font-bold font-mono text-sm">1</span>
+                <span id="selectedSurahNumberBadge" class="px-2 py-0.5 rounded bg-emerald-500/15 dark:bg-emerald-500/20 text-emerald-700 dark:text-emerald-400 font-bold font-mono text-sm">1</span>
                 <div>
-                  <div id="selectedSurahNameEn" class="font-semibold text-white">Al-Fatihah</div>
-                  <div class="text-slate-400 text-[11px]">The Opening</div>
+                  <div id="selectedSurahNameEn" class="font-semibold text-slate-900 dark:text-white">Al-Fatihah</div>
+                  <div class="text-slate-500 dark:text-slate-400 text-[11px]">The Opening</div>
                 </div>
               </div>
               <div class="text-right">
-                <div id="selectedSurahNameAr" class="font-quran text-slate-200 text-lg">الفاتحة</div>
-                <div id="surahAyahCount" class="text-emerald-400 font-semibold font-mono text-[11px]">7 Ayahs</div>
+                <div id="selectedSurahNameAr" class="font-quran text-slate-800 dark:text-slate-200 text-lg">الفاتحة</div>
+                <div id="surahAyahCount" class="text-emerald-600 dark:text-emerald-400 font-semibold font-mono text-[11px]">7 Ayahs</div>
               </div>
             </div>
           </div>
 
           <!-- Audio File Upload Drop Area -->
           <div>
-            <label class="block text-sm font-medium text-slate-300 mb-2">
+            <label class="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-2">
               Recitation Audio File
             </label>
-            <div id="dropZone" class="border-2 border-dashed border-slate-700 hover:border-emerald-500 bg-slate-950/60 rounded-xl p-5 text-center cursor-pointer transition-all duration-200">
+            <div id="dropZone" class="border-2 border-dashed border-slate-300 dark:border-slate-700 hover:border-emerald-500 dark:hover:border-emerald-500 bg-slate-50/70 dark:bg-slate-950/60 rounded-xl p-5 text-center cursor-pointer transition-all duration-200">
               <input type="file" id="audioFileInput" accept=".mp3,.wav,.m4a,.flac,.ogg,.opus" class="hidden">
               <div class="space-y-1">
-                <div class="text-3xl text-emerald-400 mb-1">🎙️</div>
-                <p id="filePromptText" class="text-sm font-medium text-slate-200">
-                  <span class="text-emerald-400 underline">Click to upload</span> or drag and drop
+                <div class="text-3xl text-emerald-500 mb-1">🎙️</div>
+                <p id="filePromptText" class="text-sm font-medium text-slate-700 dark:text-slate-200">
+                  <span class="text-emerald-600 dark:text-emerald-400 underline">Click to upload</span> or drag and drop
                 </p>
-                <p id="fileNameDisplay" class="text-xs text-slate-400">MP3, WAV, M4A, FLAC, OGG, OPUS (up to 3+ hours)</p>
+                <p id="fileNameDisplay" class="text-xs text-slate-500 dark:text-slate-400">MP3, WAV, M4A, FLAC, OGG, OPUS (up to 3+ hours)</p>
               </div>
             </div>
           </div>
@@ -161,22 +191,22 @@
         </div>
 
         <!-- Ayah Range (Partial Recitation) & Preambles Section -->
-        <div class="border-t border-slate-800 pt-5 grid grid-cols-1 md:grid-cols-2 gap-6">
+        <div class="border-t border-slate-200 dark:border-slate-800 pt-5 grid grid-cols-1 md:grid-cols-2 gap-6">
           
           <!-- Partial Recitation / Ayah Range -->
-          <div class="bg-slate-950/60 border border-slate-800 rounded-xl p-4 space-y-3">
+          <div class="bg-slate-50/70 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800 rounded-xl p-4 space-y-3">
             <div class="flex items-center justify-between">
               <div>
-                <label class="text-sm font-semibold text-white flex items-center gap-1.5">
+                <label class="text-sm font-semibold text-slate-900 dark:text-white flex items-center gap-1.5">
                   <span>📜</span>
                   <span>Recitation Scope (Ayah Range)</span>
                 </label>
-                <p class="text-xs text-slate-400 mt-0.5">Align full Surah or specify partial recitation.</p>
+                <p class="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Align full Surah or specify partial recitation.</p>
               </div>
               <!-- Full vs Partial Switch -->
-              <div class="inline-flex rounded-lg p-0.5 bg-slate-900 border border-slate-800 text-xs">
+              <div class="inline-flex rounded-lg p-0.5 bg-slate-200/80 dark:bg-slate-900 border border-slate-300 dark:border-slate-800 text-xs">
                 <button type="button" id="scopeFullBtn" class="px-2.5 py-1 rounded-md font-medium text-slate-950 bg-emerald-400 transition">Full Surah</button>
-                <button type="button" id="scopePartialBtn" class="px-2.5 py-1 rounded-md font-medium text-slate-400 hover:text-white transition">Partial Range</button>
+                <button type="button" id="scopePartialBtn" class="px-2.5 py-1 rounded-md font-medium text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white transition">Partial Range</button>
               </div>
             </div>
 
@@ -184,51 +214,51 @@
             <div id="ayahRangeInputsContainer" class="hidden pt-1 space-y-2">
               <div class="grid grid-cols-2 gap-3">
                 <div>
-                  <label for="startAyahInput" class="block text-xs font-medium text-slate-400 mb-1">From Ayah</label>
-                  <input type="number" id="startAyahInput" min="1" max="7" value="1" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-white font-mono text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500">
+                  <label for="startAyahInput" class="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">From Ayah</label>
+                  <input type="number" id="startAyahInput" min="1" max="7" value="1" class="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-2 text-slate-900 dark:text-white font-mono text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500">
                 </div>
                 <div>
-                  <label for="endAyahInput" class="block text-xs font-medium text-slate-400 mb-1">To Ayah</label>
-                  <input type="number" id="endAyahInput" min="1" max="7" value="7" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-white font-mono text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500">
+                  <label for="endAyahInput" class="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">To Ayah</label>
+                  <input type="number" id="endAyahInput" min="1" max="7" value="7" class="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-2 text-slate-900 dark:text-white font-mono text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500">
                 </div>
               </div>
-              <div id="ayahRangeSummaryBadge" class="text-xs text-emerald-400 font-mono flex items-center justify-between px-1">
+              <div id="ayahRangeSummaryBadge" class="text-xs text-emerald-600 dark:text-emerald-400 font-mono flex items-center justify-between px-1">
                 <span>Selected: Ayahs 1 to 7</span>
-                <span class="text-slate-400 font-sans">(7 Ayahs total)</span>
+                <span class="text-slate-500 dark:text-slate-400 font-sans">(7 Ayahs total)</span>
               </div>
             </div>
           </div>
 
           <!-- Opening Phrases / Preambles -->
-          <div class="bg-slate-950/60 border border-slate-800 rounded-xl p-4 space-y-3">
+          <div class="bg-slate-50/70 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800 rounded-xl p-4 space-y-3">
             <div>
-              <label class="text-sm font-semibold text-white flex items-center gap-1.5">
+              <label class="text-sm font-semibold text-slate-900 dark:text-white flex items-center gap-1.5">
                 <span>🎙️</span>
                 <span>Opening Phrases (Preambles)</span>
               </label>
-              <p class="text-xs text-slate-400 mt-0.5">Check phrases that are recited at the start of audio.</p>
+              <p class="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Check phrases that are recited at the start of audio.</p>
             </div>
 
             <div class="space-y-2.5 pt-0.5">
               <!-- Isti'adha Checkbox -->
-              <label class="flex items-start gap-3 p-2.5 rounded-lg border border-slate-800 hover:border-slate-700 bg-slate-900/60 cursor-pointer transition">
-                <input type="checkbox" id="hasIstiadhaCheckbox" checked class="mt-0.5 w-4 h-4 rounded text-emerald-500 bg-slate-800 border-slate-700 focus:ring-emerald-500 focus:ring-offset-slate-900">
+              <label class="flex items-start gap-3 p-2.5 rounded-lg border border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700 bg-white dark:bg-slate-900/60 cursor-pointer transition">
+                <input type="checkbox" id="hasIstiadhaCheckbox" checked class="mt-0.5 w-4 h-4 rounded text-emerald-600 bg-slate-100 dark:bg-slate-800 border-slate-300 dark:border-slate-700 focus:ring-emerald-500 focus:ring-offset-white dark:focus:ring-offset-slate-900">
                 <div class="flex-1 text-xs">
-                  <div class="font-semibold text-slate-200">
-                    A'udhu billah... <span class="font-quran text-slate-400 font-normal mr-1">(أَعُوذُ بِٱللَّهِ مِنَ ٱلشَّيْطَانِ ٱلرَّجِيمِ)</span>
+                  <div class="font-semibold text-slate-800 dark:text-slate-200">
+                    A'udhu billah... <span class="font-quran text-slate-500 dark:text-slate-400 font-normal mr-1">(أَعُوذُ بِٱللَّهِ مِنَ ٱلشَّيْطَانِ ٱلرَّجِيمِ)</span>
                   </div>
-                  <div class="text-slate-400 mt-0.5">Audio begins with seeking refuge from Satan (Isti'adha)</div>
+                  <div class="text-slate-500 dark:text-slate-400 mt-0.5">Audio begins with seeking refuge from Satan (Isti'adha)</div>
                 </div>
               </label>
 
               <!-- Basmala Checkbox -->
-              <label class="flex items-start gap-3 p-2.5 rounded-lg border border-slate-800 hover:border-slate-700 bg-slate-900/60 cursor-pointer transition">
-                <input type="checkbox" id="hasBasmalaCheckbox" checked class="mt-0.5 w-4 h-4 rounded text-emerald-500 bg-slate-800 border-slate-700 focus:ring-emerald-500 focus:ring-offset-slate-900">
+              <label class="flex items-start gap-3 p-2.5 rounded-lg border border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700 bg-white dark:bg-slate-900/60 cursor-pointer transition">
+                <input type="checkbox" id="hasBasmalaCheckbox" checked class="mt-0.5 w-4 h-4 rounded text-emerald-600 bg-slate-100 dark:bg-slate-800 border-slate-300 dark:border-slate-700 focus:ring-emerald-500 focus:ring-offset-white dark:focus:ring-offset-slate-900">
                 <div class="flex-1 text-xs">
-                  <div class="font-semibold text-slate-200">
-                    Bismillah... <span class="font-quran text-slate-400 font-normal mr-1">(بِسْمِ ٱللَّهِ ٱلرَّحْمَٰنِ ٱلرَّحِيمِ)</span>
+                  <div class="font-semibold text-slate-800 dark:text-slate-200">
+                    Bismillah... <span class="font-quran text-slate-500 dark:text-slate-400 font-normal mr-1">(بِسْمِ ٱللَّهِ ٱلرَّحْمَٰنِ ٱلرَّحِيمِ)</span>
                   </div>
-                  <div id="basmalaSubtitle" class="text-slate-400 mt-0.5">Audio begins with Basmala before the Ayahs</div>
+                  <div id="basmalaSubtitle" class="text-slate-500 dark:text-slate-400 mt-0.5">Audio begins with Basmala before the Ayahs</div>
                 </div>
               </label>
             </div>
@@ -248,39 +278,39 @@
 
 
     <!-- Step 2 Modal: Smart Split Prompt -->
-    <div id="splitPromptModal" class="hidden fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-sm animate-fade-in">
-      <div class="bg-slate-900 border border-slate-800 rounded-2xl max-w-lg w-full p-6 sm:p-8 shadow-2xl relative">
-        <div class="w-12 h-12 rounded-xl bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 flex items-center justify-center text-2xl mb-4">
+    <div id="splitPromptModal" class="hidden fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 dark:bg-slate-950/80 backdrop-blur-sm animate-fade-in">
+      <div class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl max-w-lg w-full p-6 sm:p-8 shadow-2xl relative">
+        <div class="w-12 h-12 rounded-xl bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20 flex items-center justify-center text-2xl mb-4">
           ✂️
         </div>
-        <span class="text-xs font-semibold uppercase tracking-wider text-emerald-400">Step 2 of 4</span>
-        <h3 class="text-xl font-bold text-white mt-1">Split Recording into Parts?</h3>
+        <span class="text-xs font-semibold uppercase tracking-wider text-emerald-600 dark:text-emerald-400">Step 2 of 4</span>
+        <h3 class="text-xl font-bold text-slate-900 dark:text-white mt-1">Split Recording into Parts?</h3>
         
-        <p class="text-sm text-slate-300 mt-3 leading-relaxed">
-          Your audio is <span id="modalDurationText" class="font-bold text-emerald-400 font-mono">00:00:00</span> long. 
+        <p class="text-sm text-slate-600 dark:text-slate-300 mt-3 leading-relaxed">
+          Your audio is <span id="modalDurationText" class="font-bold text-emerald-600 dark:text-emerald-400 font-mono">00:00:00</span> long. 
           Would you like to split it into smaller parts using the audio timeline for faster, memory-efficient processing, or process the entire file at once?
         </p>
 
         <div class="mt-6 space-y-3">
-          <button id="modalOptionA" class="w-full text-left p-4 rounded-xl border border-emerald-500/40 bg-emerald-500/10 hover:bg-emerald-500/20 transition-all flex items-start gap-3 group">
+          <button id="modalOptionA" class="w-full text-left p-4 rounded-xl border border-emerald-500/40 bg-emerald-50 dark:bg-emerald-500/10 hover:bg-emerald-100 dark:hover:bg-emerald-500/20 transition-all flex items-start gap-3 group">
             <div class="text-xl mt-0.5">🎧</div>
             <div>
-              <div class="text-sm font-semibold text-emerald-300 group-hover:text-emerald-200">
+              <div class="text-sm font-semibold text-emerald-800 dark:text-emerald-300 group-hover:text-emerald-900 dark:group-hover:text-emerald-200">
                 Yes, let me select split timestamps from playback
               </div>
-              <div class="text-xs text-slate-400 mt-0.5">
+              <div class="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
                 Interactive Splitter Mode: scrub, listen, and click or press hotkey 'S' to mark slice points.
               </div>
             </div>
           </button>
 
-          <button id="modalOptionB" class="w-full text-left p-4 rounded-xl border border-slate-800 bg-slate-950 hover:bg-slate-800/60 transition-all flex items-start gap-3 group">
+          <button id="modalOptionB" class="w-full text-left p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 hover:bg-slate-100 dark:hover:bg-slate-800/60 transition-all flex items-start gap-3 group">
             <div class="text-xl mt-0.5">⚡</div>
             <div>
-              <div class="text-sm font-semibold text-slate-200 group-hover:text-white">
+              <div class="text-sm font-semibold text-slate-800 dark:text-slate-200 group-hover:text-slate-950 dark:group-hover:text-white">
                 No, process the full audio automatically
               </div>
-              <div class="text-xs text-slate-400 mt-0.5">
+              <div class="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
                 Treat entire recording as a single part and proceed directly to AI alignment.
               </div>
             </div>
@@ -291,20 +321,20 @@
 
 
     <!-- Step 3: Interactive Audio Playback & Waveform Splitter Studio -->
-    <section id="step3Section" class="hidden bg-slate-900 border border-slate-800 rounded-2xl p-6 sm:p-8 shadow-xl space-y-6">
-      <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-slate-800 pb-5">
+    <section id="step3Section" class="hidden bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 sm:p-8 shadow-sm dark:shadow-xl space-y-6 transition-colors duration-200">
+      <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-slate-200 dark:border-slate-800 pb-5">
         <div>
-          <span class="text-xs font-semibold uppercase tracking-wider text-emerald-400">Step 3 of 4</span>
-          <h2 class="text-2xl font-bold text-white mt-1">Interactive Waveform Splitter Timeline</h2>
-          <p class="text-sm text-slate-400 mt-1">Listen to the recitation, find natural waqf/breath pauses, and slice the audio into parts.</p>
+          <span class="text-xs font-semibold uppercase tracking-wider text-emerald-600 dark:text-emerald-400">Step 3 of 4</span>
+          <h2 class="text-2xl font-bold text-slate-900 dark:text-white mt-1">Interactive Waveform Splitter Timeline</h2>
+          <p class="text-sm text-slate-500 dark:text-slate-400 mt-1">Listen to the recitation, find natural waqf/breath pauses, and slice the audio into parts.</p>
         </div>
 
         <div class="flex items-center gap-3">
-          <button id="setRecitationStartBtn" class="inline-flex items-center gap-2 px-3 py-2.5 rounded-xl text-xs font-medium bg-amber-500/10 hover:bg-amber-500/20 text-amber-300 border border-amber-500/30 transition-all" title="Mark where recitation begins (to skip Isti'adha or intro)">
+          <button id="setRecitationStartBtn" class="inline-flex items-center gap-2 px-3 py-2.5 rounded-xl text-xs font-medium bg-amber-500/10 hover:bg-amber-500/20 text-amber-700 dark:text-amber-300 border border-amber-500/30 transition-all" title="Mark where recitation begins (to skip Isti'adha or intro)">
             <span>📍</span>
             <span id="recitationStartBtnText">Recitation Start (Key: 'R')</span>
           </button>
-          <button id="autoSuggestBtn" class="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition-all">
+          <button id="autoSuggestBtn" class="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-medium bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-300 dark:border-slate-700 transition-all">
             <span>✨</span>
             <span>Auto-Suggest at Long Silences</span>
           </button>
@@ -316,10 +346,10 @@
       </div>
 
       <!-- WaveSurfer Player Container -->
-      <div class="bg-slate-950 border border-slate-800 rounded-xl p-4 space-y-4">
+      <div class="bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl p-4 space-y-4">
         
         <!-- Waveform canvas -->
-        <div id="waveform" class="w-full relative rounded-lg overflow-hidden bg-slate-900/60"></div>
+        <div id="waveform" class="w-full relative rounded-lg overflow-hidden bg-slate-200/60 dark:bg-slate-900/60"></div>
         <div id="waveTimeline" class="w-full"></div>
 
         <!-- Waveform controls -->
@@ -327,18 +357,18 @@
           
           <!-- Playback controls -->
           <div class="flex items-center space-x-2">
-            <button id="skipBackBtn" class="p-2 text-slate-400 hover:text-white hover:bg-slate-800 rounded-lg transition" title="Skip -5 seconds">
+            <button id="skipBackBtn" class="p-2 text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-200/70 dark:hover:bg-slate-800 rounded-lg transition" title="Skip -5 seconds">
               <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12.066 11.2a1 1 0 000 1.6l5.334 4A1 1 0 0019 16V8a1 1 0 00-1.6-.8l-5.334 4zM4.066 11.2a1 1 0 000 1.6l5.334 4A1 1 0 0011 16V8a1 1 0 00-1.6-.8l-5.334 4z" /></svg>
             </button>
             <button id="playPauseBtn" class="w-10 h-10 rounded-xl bg-emerald-500 text-slate-950 flex items-center justify-center font-bold hover:bg-emerald-400 transition shadow-md shadow-emerald-500/20">
               <span id="playPauseIcon">▶</span>
             </button>
-            <button id="skipFwdBtn" class="p-2 text-slate-400 hover:text-white hover:bg-slate-800 rounded-lg transition" title="Skip +5 seconds">
+            <button id="skipFwdBtn" class="p-2 text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-200/70 dark:hover:bg-slate-800 rounded-lg transition" title="Skip +5 seconds">
               <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M11.933 12.8a1 1 0 000-1.6L6.6 7.2A1 1 0 005 8v8a1 1 0 001.6.8l5.333-4zM19.933 12.8a1 1 0 000-1.6l-5.333-4A1 1 0 0013 8v8a1 1 0 001.6.8l5.333-4z" /></svg>
             </button>
 
             <!-- Time Display -->
-            <div class="font-mono text-xs text-slate-300 px-3 py-1.5 bg-slate-900 rounded-lg border border-slate-800">
+            <div class="font-mono text-xs text-slate-700 dark:text-slate-300 px-3 py-1.5 bg-white dark:bg-slate-900 rounded-lg border border-slate-200 dark:border-slate-800">
               <span id="currentTimeDisplay">00:00:00.000</span> / <span id="totalTimeDisplay">00:00:00.000</span>
             </div>
           </div>
@@ -346,8 +376,8 @@
           <!-- Speed & Zoom -->
           <div class="flex items-center space-x-4 text-xs">
             <div class="flex items-center gap-1.5">
-              <span class="text-slate-400">Speed:</span>
-              <select id="playbackSpeed" class="bg-slate-900 border border-slate-800 rounded px-2 py-1 text-slate-200">
+              <span class="text-slate-500 dark:text-slate-400">Speed:</span>
+              <select id="playbackSpeed" class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded px-2 py-1 text-slate-800 dark:text-slate-200">
                 <option value="0.75">0.75x</option>
                 <option value="1.0" selected>1.0x</option>
                 <option value="1.25">1.25x</option>
@@ -357,7 +387,7 @@
             </div>
 
             <div class="flex items-center gap-2">
-              <span class="text-slate-400">Zoom:</span>
+              <span class="text-slate-500 dark:text-slate-400">Zoom:</span>
               <input id="zoomSlider" type="range" min="10" max="150" value="30" class="w-24 accent-emerald-500">
             </div>
           </div>
@@ -368,15 +398,15 @@
       <!-- Live Parts Table -->
       <div class="space-y-3">
         <div class="flex items-center justify-between">
-          <h3 class="text-sm font-semibold uppercase tracking-wider text-slate-300">
+          <h3 class="text-sm font-semibold uppercase tracking-wider text-slate-700 dark:text-slate-300">
             Parts Schedule (<span id="partsCount">1 Part</span>)
           </h3>
-          <span class="text-xs text-slate-400">Drag vertical split handles on the waveform to fine-tune boundaries</span>
+          <span class="text-xs text-slate-500 dark:text-slate-400">Drag vertical split handles on the waveform to fine-tune boundaries</span>
         </div>
 
-        <div class="overflow-x-auto rounded-xl border border-slate-800 bg-slate-950">
+        <div class="overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950">
           <table class="w-full text-left text-xs">
-            <thead class="bg-slate-900 text-slate-400 uppercase tracking-wider border-b border-slate-800 font-semibold">
+            <thead class="bg-slate-50 dark:bg-slate-900 text-slate-500 dark:text-slate-400 uppercase tracking-wider border-b border-slate-200 dark:border-slate-800 font-semibold">
               <tr>
                 <th class="px-4 py-3">Part #</th>
                 <th class="px-4 py-3">Start Time</th>
@@ -387,7 +417,7 @@
                 <th class="px-4 py-3 text-right">Actions</th>
               </tr>
             </thead>
-            <tbody id="partsTableBody" class="divide-y divide-slate-800 font-mono text-slate-300">
+            <tbody id="partsTableBody" class="divide-y divide-slate-100 dark:divide-slate-800 font-mono text-slate-700 dark:text-slate-300">
               <!-- Dynamically populated -->
             </tbody>
           </table>
@@ -395,17 +425,17 @@
       </div>
 
       <!-- Action Confirmation -->
-      <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pt-4 border-t border-slate-800">
+      <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pt-4 border-t border-slate-200 dark:border-slate-800">
         <div class="flex items-center gap-3">
-          <button id="resetSplitsBtn" class="text-xs text-slate-400 hover:text-rose-400 transition">
+          <button id="resetSplitsBtn" class="text-xs text-slate-500 dark:text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 transition">
             Clear All Split Points
           </button>
-          <div id="step3ScopeSummaryBadge" class="hidden sm:inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-slate-950 border border-slate-800 text-xs text-slate-300">
-            <span id="step3SurahText" class="text-emerald-400 font-semibold">Surah 1: Al-Fatihah</span>
-            <span class="text-slate-500">•</span>
-            <span id="step3AyahRangeText" class="text-slate-300 font-mono">Full (Ayahs 1-7)</span>
-            <span class="text-slate-500">•</span>
-            <span id="step3PreamblesText" class="text-amber-300/80">Isti'adha + Basmala</span>
+          <div id="step3ScopeSummaryBadge" class="hidden sm:inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs text-slate-700 dark:text-slate-300">
+            <span id="step3SurahText" class="text-emerald-700 dark:text-emerald-400 font-semibold">Surah 1: Al-Fatihah</span>
+            <span class="text-slate-400 dark:text-slate-500">•</span>
+            <span id="step3AyahRangeText" class="text-slate-700 dark:text-slate-300 font-mono">Full (Ayahs 1-7)</span>
+            <span class="text-slate-400 dark:text-slate-500">•</span>
+            <span id="step3PreamblesText" class="text-amber-700 dark:text-amber-300/80">Isti'adha + Basmala</span>
           </div>
         </div>
 
@@ -417,43 +447,43 @@
 
 
     <!-- Step 4: Progress Bar & Real-Time SSE Status -->
-    <section id="step4ProgressSection" class="hidden bg-slate-900 border border-slate-800 rounded-2xl p-6 sm:p-8 shadow-xl space-y-6">
+    <section id="step4ProgressSection" class="hidden bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 sm:p-8 shadow-sm dark:shadow-xl space-y-6 transition-colors duration-200">
       <div class="flex items-center justify-between">
         <div>
-          <span class="text-xs font-semibold uppercase tracking-wider text-emerald-400">Step 4 of 4</span>
-          <h2 class="text-2xl font-bold text-white mt-1">AI Forced Alignment in Progress</h2>
-          <p class="text-sm text-slate-400 mt-1">Running Silero VAD, Tarteel Whisper Quran Model, and Stable-TS forced alignment.</p>
+          <span class="text-xs font-semibold uppercase tracking-wider text-emerald-600 dark:text-emerald-400">Step 4 of 4</span>
+          <h2 class="text-2xl font-bold text-slate-900 dark:text-white mt-1">AI Forced Alignment in Progress</h2>
+          <p class="text-sm text-slate-500 dark:text-slate-400 mt-1">Running Silero VAD, Tarteel Whisper Quran Model, and Stable-TS forced alignment.</p>
         </div>
-        <div id="progressPercentBadge" class="text-2xl font-black font-mono text-emerald-400">0%</div>
+        <div id="progressPercentBadge" class="text-2xl font-black font-mono text-emerald-600 dark:text-emerald-400">0%</div>
       </div>
 
       <!-- Progress Bar Track -->
-      <div class="w-full h-4 bg-slate-950 rounded-full overflow-hidden p-0.5 border border-slate-800">
+      <div class="w-full h-4 bg-slate-100 dark:bg-slate-950 rounded-full overflow-hidden p-0.5 border border-slate-200 dark:border-slate-800">
         <div id="progressBarFill" class="h-full bg-gradient-to-r from-teal-500 via-emerald-400 to-green-300 rounded-full transition-all duration-300 w-0"></div>
       </div>
 
       <!-- Live Stage Log Cards -->
       <div class="grid grid-cols-1 md:grid-cols-4 gap-4 text-xs">
-        <div id="stageCard1" class="p-3 rounded-xl border border-slate-800 bg-slate-950/60 text-slate-400">
-          <div class="font-semibold text-slate-200 mb-1">Stage 1: Normalization</div>
-          <div class="text-slate-400">16kHz Mono PCM WAV conversion</div>
+        <div id="stageCard1" class="p-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 text-slate-600 dark:text-slate-400">
+          <div class="font-semibold text-slate-800 dark:text-slate-200 mb-1">Stage 1: Normalization</div>
+          <div class="text-slate-500 dark:text-slate-400">16kHz Mono PCM WAV conversion</div>
         </div>
-        <div id="stageCard2" class="p-3 rounded-xl border border-slate-800 bg-slate-950/60 text-slate-400">
-          <div class="font-semibold text-slate-200 mb-1">Stage 2: Silero VAD</div>
-          <div class="text-slate-400">Breath & pause chunking (2–25s)</div>
+        <div id="stageCard2" class="p-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 text-slate-600 dark:text-slate-400">
+          <div class="font-semibold text-slate-800 dark:text-slate-200 mb-1">Stage 2: Silero VAD</div>
+          <div class="text-slate-500 dark:text-slate-400">Breath & pause chunking (2–25s)</div>
         </div>
-        <div id="stageCard3" class="p-3 rounded-xl border border-slate-800 bg-slate-950/60 text-slate-400">
-          <div class="font-semibold text-slate-200 mb-1">Stage 3: Tarteel Whisper</div>
-          <div class="text-slate-400">Canonical Ayah identification</div>
+        <div id="stageCard3" class="p-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 text-slate-600 dark:text-slate-400">
+          <div class="font-semibold text-slate-800 dark:text-slate-200 mb-1">Stage 3: Tarteel Whisper</div>
+          <div class="text-slate-500 dark:text-slate-400">Canonical Ayah identification</div>
         </div>
-        <div id="stageCard4" class="p-3 rounded-xl border border-slate-800 bg-slate-950/60 text-slate-400">
-          <div class="font-semibold text-slate-200 mb-1">Stage 4: Forced Alignment</div>
-          <div class="text-slate-400">Word count reconciliation & trimming</div>
+        <div id="stageCard4" class="p-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 text-slate-600 dark:text-slate-400">
+          <div class="font-semibold text-slate-800 dark:text-slate-200 mb-1">Stage 4: Forced Alignment</div>
+          <div class="text-slate-500 dark:text-slate-400">Word count reconciliation & trimming</div>
         </div>
       </div>
 
       <!-- Live Stream Message Terminal -->
-      <div class="bg-slate-950 rounded-xl p-4 border border-slate-800 font-mono text-xs text-emerald-400 flex items-center justify-between">
+      <div class="bg-slate-900 dark:bg-slate-950 rounded-xl p-4 border border-slate-800 font-mono text-xs text-emerald-400 flex items-center justify-between">
         <div class="flex items-center gap-2">
           <span class="inline-block w-2 h-2 rounded-full bg-emerald-400 animate-ping"></span>
           <span id="liveStatusMessage">Starting alignment pipeline...</span>
@@ -464,34 +494,34 @@
 
 
     <!-- Step 4 Output: Interactive Karaoke Verification Player & JSON Export -->
-    <section id="step4VerifySection" class="hidden bg-slate-900 border border-slate-800 rounded-2xl p-6 sm:p-8 shadow-xl space-y-6">
+    <section id="step4VerifySection" class="hidden bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 sm:p-8 shadow-sm dark:shadow-xl space-y-6 transition-colors duration-200">
       
-      <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-slate-800 pb-5">
+      <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-slate-200 dark:border-slate-800 pb-5">
         <div>
-          <span class="text-xs font-semibold uppercase tracking-wider text-emerald-400">Verified Output</span>
-          <h2 class="text-2xl font-bold text-white mt-1">Live Karaoke Verification Player</h2>
-          <p class="text-sm text-slate-400 mt-1">Click any word or Ayah to seek audio playback. Every word is 100% reconciled to the Uthmani script.</p>
+          <span class="text-xs font-semibold uppercase tracking-wider text-emerald-600 dark:text-emerald-400">Verified Output</span>
+          <h2 class="text-2xl font-bold text-slate-900 dark:text-white mt-1">Live Karaoke Verification Player</h2>
+          <p class="text-sm text-slate-500 dark:text-slate-400 mt-1">Click any word or Ayah to seek audio playback. Every word is 100% reconciled to the Uthmani script.</p>
         </div>
 
         <div class="flex items-center gap-3">
-          <button id="toggleJsonBtn" class="px-4 py-2.5 rounded-xl text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition">
+          <button id="toggleJsonBtn" class="px-4 py-2.5 rounded-xl text-xs font-medium bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-300 dark:border-slate-700 transition">
             { } View Raw JSON
           </button>
-          <a id="downloadJsonBtn" href="#" download class="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl text-xs font-bold bg-emerald-400 hover:bg-emerald-300 text-slate-950 shadow-md shadow-emerald-500/20 transition active:scale-95">
+          <a id="downloadJsonBtn" href="#" download class="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl text-xs font-bold bg-emerald-500 hover:bg-emerald-400 text-slate-950 shadow-md shadow-emerald-500/20 transition active:scale-95">
             <span>📥 Download JSON Output</span>
           </a>
         </div>
       </div>
 
       <!-- Global Karaoke Player Bar -->
-      <div class="sticky top-20 z-30 bg-slate-950/90 backdrop-blur border border-slate-800 rounded-xl p-4 shadow-xl flex items-center justify-between gap-4">
+      <div class="sticky top-20 z-30 bg-white/95 dark:bg-slate-950/90 backdrop-blur border border-slate-200 dark:border-slate-800 rounded-xl p-4 shadow-xl flex items-center justify-between gap-4">
         <div class="flex items-center gap-3">
           <button id="karaokePlayBtn" class="w-12 h-12 rounded-xl bg-emerald-500 text-slate-950 flex items-center justify-center font-bold hover:bg-emerald-400 transition shadow-md shadow-emerald-500/20 text-lg">
             ▶
           </button>
           <div>
-            <div id="karaokeSurahTitle" class="text-sm font-bold text-white">Surah Playback</div>
-            <div class="font-mono text-xs text-slate-400">
+            <div id="karaokeSurahTitle" class="text-sm font-bold text-slate-900 dark:text-white">Surah Playback</div>
+            <div class="font-mono text-xs text-slate-500 dark:text-slate-400">
               <span id="karaokeCurrentTime">00:00:00.000</span> / <span id="karaokeTotalTime">00:00:00.000</span>
             </div>
           </div>
@@ -506,12 +536,12 @@
       </div>
 
       <!-- Raw JSON Drawer (collapsible) -->
-      <div id="jsonDrawer" class="hidden bg-slate-950 border border-slate-800 rounded-xl p-4 space-y-2">
+      <div id="jsonDrawer" class="hidden bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl p-4 space-y-2">
         <div class="flex items-center justify-between">
-          <span class="text-xs font-bold text-slate-300 font-mono">surah_timestamps.json Preview</span>
-          <button id="copyJsonBtn" class="text-xs text-emerald-400 hover:underline">Copy JSON</button>
+          <span class="text-xs font-bold text-slate-700 dark:text-slate-300 font-mono">surah_timestamps.json Preview</span>
+          <button id="copyJsonBtn" class="text-xs text-emerald-600 dark:text-emerald-400 hover:underline font-medium">Copy JSON</button>
         </div>
-        <pre id="jsonPreviewText" class="max-h-64 overflow-y-auto font-mono text-xs text-slate-300 bg-slate-900 p-3 rounded-lg border border-slate-800"></pre>
+        <pre id="jsonPreviewText" class="max-h-64 overflow-y-auto font-mono text-xs text-slate-800 dark:text-slate-300 bg-white dark:bg-slate-900 p-3 rounded-lg border border-slate-200 dark:border-slate-800"></pre>
       </div>
 
       <!-- Verified Ayahs & Words Display (Karaoke Container) -->
@@ -524,7 +554,7 @@
   </main>
 
   <!-- Footer -->
-  <footer class="border-t border-slate-800/80 bg-slate-950 py-6 mt-12 text-center text-xs text-slate-500">
+  <footer class="border-t border-slate-200 dark:border-slate-800/80 bg-slate-50 dark:bg-slate-950 py-6 mt-12 text-center text-xs text-slate-500 dark:text-slate-400 transition-colors duration-200">
     <p>Quran Audio Forced Aligner & Interactive Timestamp Studio • Powered by Tarteel AI Whisper + Stable-TS + Silero VAD</p>
   </footer>
 

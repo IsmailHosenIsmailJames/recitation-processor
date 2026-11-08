@@ -28,26 +28,26 @@ export function renderKaraokeAyahs(
   // Render Preamble Banner (Isti'adha / Basmala)
   if (preamble && (preamble.has_istiadha || preamble.has_basmala)) {
     html += `
-      <div class="preamble-card bg-amber-950/20 border border-amber-500/30 rounded-2xl p-5 mb-5 relative shadow-lg">
-        <div class="flex items-center justify-between border-b border-amber-500/20 pb-2.5 mb-3 text-xs">
-          <span class="flex items-center gap-2 text-amber-400 font-semibold uppercase tracking-wider">
+      <div class="preamble-card bg-amber-50 dark:bg-amber-950/20 border border-amber-200 dark:border-amber-500/30 rounded-2xl p-5 mb-5 relative shadow-sm dark:shadow-lg">
+        <div class="flex items-center justify-between border-b border-amber-200 dark:border-amber-500/20 pb-2.5 mb-3 text-xs">
+          <span class="flex items-center gap-2 text-amber-700 dark:text-amber-400 font-semibold uppercase tracking-wider">
             <span>🛡️</span>
             <span>Recitation Preamble</span>
           </span>
-          <span class="text-amber-400/60 font-mono text-xs">Separated from Quranic text</span>
+          <span class="text-amber-600/70 dark:text-amber-400/60 font-mono text-xs">Separated from Quranic text</span>
         </div>
-        <div class="space-y-3 font-quran text-xl sm:text-2xl text-right text-amber-200/90" dir="rtl">
+        <div class="space-y-3 font-quran text-xl sm:text-2xl text-right text-amber-900 dark:text-amber-200/90" dir="rtl">
     `;
 
     if (preamble.has_istiadha && preamble.istiadha) {
       const ist = preamble.istiadha;
       html += `
-        <div class="flex items-center justify-between gap-4 py-1.5 border-b border-amber-500/10">
-          <div class="font-sans text-xs text-amber-400/80 font-mono flex items-center gap-2" dir="ltr">
-            <button class="px-2.5 py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 transition" onclick="window.seekToMs(${ist.start_ms})">▶ Play</button>
+        <div class="flex items-center justify-between gap-4 py-1.5 border-b border-amber-200/60 dark:border-amber-500/10">
+          <div class="font-sans text-xs text-amber-700 dark:text-amber-400/80 font-mono flex items-center gap-2" dir="ltr">
+            <button class="px-2.5 py-1 rounded-lg bg-amber-500/15 dark:bg-amber-500/20 hover:bg-amber-500/25 dark:hover:bg-amber-500/30 text-amber-800 dark:text-amber-300 font-medium transition" onclick="window.seekToMs(${ist.start_ms})">▶ Play</button>
             <span>${formatTime(ist.start_ms / 1000)} – ${formatTime(ist.end_ms / 1000)}</span>
           </div>
-          <span class="text-amber-100 font-medium">${ist.text}</span>
+          <span class="text-amber-950 dark:text-amber-100 font-medium">${ist.text}</span>
         </div>
       `;
     }
@@ -56,11 +56,11 @@ export function renderKaraokeAyahs(
       const bas = preamble.basmala;
       html += `
         <div class="flex items-center justify-between gap-4 py-1.5">
-          <div class="font-sans text-xs text-amber-400/80 font-mono flex items-center gap-2" dir="ltr">
-            <button class="px-2.5 py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 transition" onclick="window.seekToMs(${bas.start_ms})">▶ Play</button>
+          <div class="font-sans text-xs text-amber-700 dark:text-amber-400/80 font-mono flex items-center gap-2" dir="ltr">
+            <button class="px-2.5 py-1 rounded-lg bg-amber-500/15 dark:bg-amber-500/20 hover:bg-amber-500/25 dark:hover:bg-amber-500/30 text-amber-800 dark:text-amber-300 font-medium transition" onclick="window.seekToMs(${bas.start_ms})">▶ Play</button>
             <span>${formatTime(bas.start_ms / 1000)} – ${formatTime(bas.end_ms / 1000)}</span>
           </div>
-          <span class="text-amber-100 font-medium">${bas.text}</span>
+          <span class="text-amber-950 dark:text-amber-100 font-medium">${bas.text}</span>
         </div>
       `;
     }
@@ -74,23 +74,23 @@ export function renderKaraokeAyahs(
   // Render Ayahs
   ayahs.forEach((ayah) => {
     html += `
-      <div class="ayah-card bg-slate-950/80 rounded-2xl p-6 relative group mb-4 border border-slate-800"
+      <div class="ayah-card bg-white dark:bg-slate-950/80 rounded-2xl p-6 relative group mb-4 border border-slate-200 dark:border-slate-800 shadow-sm"
            id="ayah-card-${ayah.ayah_number}" 
            data-ayah="${ayah.ayah_number}" 
            data-start-ms="${ayah.start_ms}" 
            data-end-ms="${ayah.end_ms}">
         
-        <div class="flex items-center justify-between border-b border-slate-800/80 pb-3 mb-4 text-xs">
+        <div class="flex items-center justify-between border-b border-slate-100 dark:border-slate-800/80 pb-3 mb-4 text-xs">
           <div class="flex items-center gap-2">
-            <span class="w-7 h-7 rounded-lg bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 font-bold flex items-center justify-center font-mono">
+            <span class="w-7 h-7 rounded-lg bg-emerald-50 dark:bg-emerald-500/10 border border-emerald-200 dark:border-emerald-500/20 text-emerald-700 dark:text-emerald-400 font-bold flex items-center justify-center font-mono">
               ${ayah.ayah_number}
             </span>
-            <span class="text-slate-400 font-medium">Ayah ${ayah.ayah_number}</span>
+            <span class="text-slate-600 dark:text-slate-400 font-medium">Ayah ${ayah.ayah_number}</span>
           </div>
           
-          <div class="flex items-center gap-3 font-mono text-slate-400">
+          <div class="flex items-center gap-3 font-mono text-slate-500 dark:text-slate-400">
             <span>${formatTime(ayah.start_ms / 1000)} – ${formatTime(ayah.end_ms / 1000)}</span>
-            <button class="play-ayah-btn text-xs text-emerald-400 hover:text-emerald-300 bg-emerald-500/10 hover:bg-emerald-500/20 px-2.5 py-1 rounded-lg transition" 
+            <button class="play-ayah-btn text-xs text-emerald-700 dark:text-emerald-400 hover:text-emerald-800 dark:hover:text-emerald-300 bg-emerald-50 dark:bg-emerald-500/10 hover:bg-emerald-100 dark:hover:bg-emerald-500/20 px-2.5 py-1 rounded-lg transition" 
                     onclick="window.seekToMs(${ayah.start_ms})">
               ▶ Play Ayah
             </button>
@@ -98,7 +98,7 @@ export function renderKaraokeAyahs(
         </div>
 
         <!-- Uthmani Text with Clickable Words -->
-        <div class="font-quran text-2xl sm:text-3xl leading-loose text-right text-slate-100 select-none py-2" dir="rtl">
+        <div class="font-quran text-2xl sm:text-3xl leading-loose text-right text-slate-900 dark:text-slate-100 select-none py-2" dir="rtl">
     `;
 
     ayah.words.forEach((word) => {

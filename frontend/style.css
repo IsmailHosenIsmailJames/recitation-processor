@@ -2,6 +2,21 @@
 
 @import url('https://fonts.googleapis.com/css2?family=Amiri:ital,wght@0,400;0,700;1,400&family=Scheherazade+New:wght@400;600;700&display=swap');
 
+/* Color variables for theme transitions */
+:root {
+  --scrollbar-track: #f1f5f9;
+  --scrollbar-thumb: #cbd5e1;
+  --scrollbar-thumb-hover: #94a3b8;
+  --quran-text-color: #0f172a;
+}
+
+html.dark {
+  --scrollbar-track: #090d16;
+  --scrollbar-thumb: #1e293b;
+  --scrollbar-thumb-hover: #334155;
+  --quran-text-color: #f8fafc;
+}
+
 /* Arabic Font Families */
 .font-quran {
   font-family: 'Amiri', 'Scheherazade New', 'Traditional Arabic', serif;
@@ -16,10 +31,16 @@
   cursor: pointer;
   transition: all 0.15s ease-in-out;
   user-select: none;
+  color: var(--quran-text-color);
 }
 
 .quran-word:hover {
-  background-color: rgba(16, 185, 129, 0.2);
+  background-color: rgba(16, 185, 129, 0.18);
+  color: #059669;
+}
+
+html.dark .quran-word:hover {
+  background-color: rgba(16, 185, 129, 0.25);
   color: #34d399;
 }
 
@@ -35,13 +56,18 @@
 /* Active Ayah Card Highlight */
 .ayah-card {
   transition: all 0.25s cubic-bezier(0.4, 0, 0.2, 1);
-  border: 1px solid rgba(51, 65, 85, 0.6);
 }
 
 .ayah-card.ayah-active {
-  border-color: rgba(16, 185, 129, 0.6);
-  background-color: rgba(15, 23, 42, 0.95);
-  box-shadow: 0 10px 25px -5px rgba(16, 185, 129, 0.15), 0 8px 10px -6px rgba(16, 185, 129, 0.1);
+  border-color: rgba(16, 185, 129, 0.7) !important;
+  background-color: rgba(240, 253, 244, 0.7) !important;
+  box-shadow: 0 10px 25px -5px rgba(16, 185, 129, 0.15);
+}
+
+html.dark .ayah-card.ayah-active {
+  border-color: rgba(16, 185, 129, 0.6) !important;
+  background-color: rgba(15, 23, 42, 0.95) !important;
+  box-shadow: 0 10px 25px -5px rgba(16, 185, 129, 0.2), 0 8px 10px -6px rgba(16, 185, 129, 0.1);
 }
 
 /* WaveSurfer Region / Split Marker Styling */
@@ -63,16 +89,16 @@
 }
 
 ::-webkit-scrollbar-track {
-  background: #090d16;
+  background: var(--scrollbar-track);
 }
 
 ::-webkit-scrollbar-thumb {
-  background: #1e293b;
+  background: var(--scrollbar-thumb);
   border-radius: 3px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: #334155;
+  background: var(--scrollbar-thumb-hover);
 }
 
 /* Ayah End Symbol ۝ */
