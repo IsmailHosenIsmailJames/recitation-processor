@@ -838,9 +838,24 @@ def run_alignment_pipeline(
     elif preamble_meta["has_istiadha"]:
         prev_boundary_sec = preamble_meta["istiadha"]["end_ms"] / 1000.0
 
+    # Pre-extract clean word clusters for each Ayah to enable lookahead boundary planning
+    ayah_clusters = []
     for idx, a in enumerate(canonical_ayahs):
         a_num = a["number_in_surah"]
-        m_words = ayah_matched_words[a_num]
+        m_words = ayah_matched_words.get(a_num, [])
+        valid_words = []
+        if m_words:
+            clusters = [[m_words[0]]]
+            for w in m_words[1:]:
+                if w["start"] - clusters[-1][-1]["end"] < 4.0:
+                    clusters[-1].append(w)
+                else:
+                    clusters.append([w])
+            valid_words = max(clusters, key=len)
+        ayah_clusters.append(valid_words)
+
+    for idx, a in enumerate(canonical_ayahs):
+        a_num = a["number_in_surah"]
         exp_words = a["words"]
         canon_text = a["text_uthmani"]
         exp_count = max(1, len(exp_words))
@@ -849,41 +864,29 @@ def run_alignment_pipeline(
         min_expected_dur = max(1.5, exp_count * 0.40)
         max_expected_dur = max(4.0, exp_count * 2.80)
 
-        # Filter outliers from matched words:
-        # 1. Reject words occurring before prev_boundary_sec
-        # 2. Cluster words; break if inter-word pause exceeds 4.0 seconds (e.g. outlier jump across ayahs)
-        valid_words = []
-        if m_words:
-            forward_words = [w for w in m_words if w["end"] >= prev_boundary_sec - 1.0]
-            if forward_words:
-                clusters = [[forward_words[0]]]
-                for w in forward_words[1:]:
-                    if w["start"] - clusters[-1][-1]["end"] < 4.0:
-                        clusters[-1].append(w)
-                    else:
-                        clusters.append([w])
-                # Pick the cluster with the highest word count
-                best_cluster = max(clusters, key=len)
-                valid_words = best_cluster
-
-        if valid_words:
-            raw_s = valid_words[0]["start"]
-            raw_e = valid_words[-1]["end"]
-            # Guard against outliers stretching duration beyond plausibility
-            if raw_e - raw_s > max_expected_dur:
-                raw_e = raw_s + max_expected_dur
+        c = ayah_clusters[idx]
+        if idx == 0:
+            a_start_sec = max(prev_boundary_sec, (c[0]["start"] - 0.20) if c else prev_boundary_sec)
         else:
-            raw_s = prev_boundary_sec
-            raw_e = prev_boundary_sec + (exp_count * 1.0)
+            cand_s = (c[0]["start"] - 0.20) if c else prev_boundary_sec
+            a_start_sec = max(prev_boundary_sec, cand_s)
 
-        a_start_sec = max(prev_boundary_sec, raw_s - 0.20)
-        a_end_sec = max(a_start_sec + min_expected_dur, min(raw_e + 0.20, a_start_sec + max_expected_dur))
+        # Look ahead for the onset of the next matched Ayah
+        next_s = None
+        for k in range(idx + 1, len(canonical_ayahs)):
+            if ayah_clusters[k]:
+                next_s = ayah_clusters[k][0]["start"] - 0.15
+                break
 
-        # On the final Ayah, cover the recitation to its natural conclusion
         if idx == len(canonical_ayahs) - 1:
-            a_end_sec = min(total_audio_duration_sec, max(a_end_sec, total_audio_duration_sec - 0.5))
+            # Final Ayah: extend to natural conclusion of the recording
+            a_end_sec = total_audio_duration_sec
+        elif next_s is not None and next_s > a_start_sec:
+            # Lookahead boundary: extend audio slice up to next Ayah's onset so prolonged madd/tajweed is captured
+            a_end_sec = min(total_audio_duration_sec - 0.5, max(a_start_sec + min_expected_dur, next_s))
         else:
-            a_end_sec = min(total_audio_duration_sec - 1.0, a_end_sec)
+            raw_e = c[-1]["end"] if c else (a_start_sec + exp_count * 1.5)
+            a_end_sec = min(total_audio_duration_sec - 0.5, max(a_start_sec + min_expected_dur, raw_e + 0.5))
 
         prev_boundary_sec = a_end_sec
 
