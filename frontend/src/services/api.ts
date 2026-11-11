@@ -97,11 +97,19 @@ export async function uploadAudioFile(
   return res.json();
 }
 
-export async function fetchSuggestedSplits(jobId: string): Promise<number[]> {
+export async function fetchSuggestedSplits(
+  jobId: string,
+  targetPartDurationMin?: number,
+  numParts?: number
+): Promise<number[]> {
   const res = await fetch(apiUrl('/api/suggest-splits'), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ job_id: jobId })
+    body: JSON.stringify({
+      job_id: jobId,
+      target_part_duration_min: targetPartDurationMin,
+      num_parts: numParts
+    })
   });
 
   if (!res.ok) {

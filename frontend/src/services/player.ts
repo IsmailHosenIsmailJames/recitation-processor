@@ -203,19 +203,50 @@ export class WaveSurferStudioController {
         drag: false,
         resize: false,
         color: 'rgba(245, 158, 11, 0.25)',
-        content: `📍 Preamble / Start (${this.recitationStartSec.toFixed(1)}s)`
+        content: `📍 Preamble (${this.recitationStartSec.toFixed(1)}s)`
       });
     }
 
-    // Split markers
+    const dur = this.ws.getDuration() || 1;
+    const bounds = [0, ...this.splitPoints, dur];
+    const PART_COLORS = [
+      'rgba(16, 185, 129, 0.15)', // emerald
+      'rgba(59, 130, 246, 0.15)', // blue
+      'rgba(168, 85, 247, 0.15)', // purple
+      'rgba(245, 158, 11, 0.15)', // amber
+      'rgba(236, 72, 153, 0.15)', // pink
+      'rgba(20, 184, 166, 0.15)', // teal
+      'rgba(99, 102, 241, 0.15)'  // indigo
+    ];
+
+    // 1. Add colored background block for each part so the timeline is instantly readable
+    for (let i = 0; i < bounds.length - 1; i++) {
+      const pStart = bounds[i];
+      const pEnd = bounds[i + 1];
+      if (pEnd > pStart) {
+        this.wsRegions.addRegion({
+          id: `part-bg-${i}`,
+          start: pStart,
+          end: pEnd,
+          drag: false,
+          resize: false,
+          color: PART_COLORS[i % PART_COLORS.length],
+          content: `Part ${i + 1}`
+        });
+      }
+    }
+
+    // 2. Add draggable vertical split handles at each split point
     this.splitPoints.forEach((sp, idx) => {
+      const markerWidth = Math.max(0.2, dur * 0.003);
       const region = this.wsRegions.addRegion({
+        id: `split-marker-${idx}`,
         start: sp,
-        end: sp + 0.05,
+        end: sp + markerWidth,
         drag: true,
         resize: false,
-        color: 'rgba(16, 185, 129, 0.4)',
-        content: `✂️ Split ${idx + 1}`
+        color: 'rgba(16, 185, 129, 0.85)',
+        content: `✂️ #${idx + 1}`
       });
       this.activeRegionIds.push(region.id);
     });

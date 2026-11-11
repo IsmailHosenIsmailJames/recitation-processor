@@ -30,6 +30,7 @@ declare global {
     seekToMs: (ms: number) => void;
     previewSlice: (startSec: number, endSec: number) => void;
     removeSplit: (index: number) => void;
+    nudgeSplit: (index: number, deltaSec: number) => void;
     previewSalatSegment: (startSec: number, endSec: number) => void;
     removeSalatSegment: (segId: number) => void;
     setSegmentTimeFromScrubber: (segId: number, field: 'start' | 'end') => void;
@@ -359,6 +360,20 @@ document.addEventListener('DOMContentLoaded', async () => {
   window.removeSplit = (index: number) => {
     if (studioPlayer) {
       studioPlayer.removeSplitPoint(index);
+      saveStudioSession();
+    }
+  };
+
+  window.nudgeSplit = (index: number, deltaSec: number) => {
+    if (!studioPlayer) return;
+    const currentSplits = studioPlayer.getSplitPoints();
+    if (index >= 0 && index < currentSplits.length) {
+      const dur = studioPlayer.getDuration();
+      const prevBound = index > 0 ? currentSplits[index - 1] + 5 : 5;
+      const nextBound = index < currentSplits.length - 1 ? currentSplits[index + 1] - 5 : dur - 5;
+      const newT = Math.max(prevBound, Math.min(nextBound, currentSplits[index] + deltaSec));
+      currentSplits[index] = Math.round(newT * 100) / 100;
+      studioPlayer.setSplitPoints(currentSplits);
       saveStudioSession();
     }
   };
@@ -1273,7 +1288,66 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
   });
 
-  // Step 2 Modal Options
+  // Step 2 Modal Options & Smart Presets
+  const splitPreset5mBtn = document.getElementById('splitPreset5mBtn');
+  const splitPreset10mBtn = document.getElementById('splitPreset10mBtn');
+  const splitPreset15mBtn = document.getElementById('splitPreset15mBtn');
+  const splitPresetAutoWaqfBtn = document.getElementById('splitPresetAutoWaqfBtn');
+
+  splitPreset5mBtn?.addEventListener('click', () => applySplitPreset(5));
+  splitPreset10mBtn?.addEventListener('click', () => applySplitPreset(10));
+  splitPreset15mBtn?.addEventListener('click', () => applySplitPreset(15));
+  splitPresetAutoWaqfBtn?.addEventListener('click', () => applyAutoWaqfSplits());
+
+  // Timeline Quick Presets
+  const timelinePreset5mBtn = document.getElementById('timelinePreset5mBtn');
+  const timelinePreset10mBtn = document.getElementById('timelinePreset10mBtn');
+  const timelinePreset15mBtn = document.getElementById('timelinePreset15mBtn');
+  const timelinePreset20mBtn = document.getElementById('timelinePreset20mBtn');
+
+  timelinePreset5mBtn?.addEventListener('click', () => applySplitPreset(5));
+  timelinePreset10mBtn?.addEventListener('click', () => applySplitPreset(10));
+  timelinePreset15mBtn?.addEventListener('click', () => applySplitPreset(15));
+  timelinePreset20mBtn?.addEventListener('click', () => applySplitPreset(20));
+
+  async function applySplitPreset(targetPartDurationMin: number): Promise<void> {
+    if (!state.jobId) return;
+    try {
+      if (splitPromptModal) splitPromptModal.classList.add('hidden');
+      if (step1Section) step1Section.classList.add('hidden');
+      initWaveSurferStudio();
+      const splits = await fetchSuggestedSplits(state.jobId, targetPartDurationMin);
+      state.splitPoints = splits;
+      if (studioPlayer) {
+        studioPlayer.setSplitPoints(splits);
+      }
+      updatePartsTable();
+      saveStudioSession();
+    } catch (err: any) {
+      console.error(err);
+      alert('Error calculating split preset: ' + err.message);
+    }
+  }
+
+  async function applyAutoWaqfSplits(): Promise<void> {
+    if (!state.jobId) return;
+    try {
+      if (splitPromptModal) splitPromptModal.classList.add('hidden');
+      if (step1Section) step1Section.classList.add('hidden');
+      initWaveSurferStudio();
+      const splits = await fetchSuggestedSplits(state.jobId);
+      state.splitPoints = splits;
+      if (studioPlayer) {
+        studioPlayer.setSplitPoints(splits);
+      }
+      updatePartsTable();
+      saveStudioSession();
+    } catch (err: any) {
+      console.error(err);
+      alert('Error detecting silence waqf pauses: ' + err.message);
+    }
+  }
+
   modalOptionA.addEventListener('click', () => {
     splitPromptModal.classList.add('hidden');
     step1Section.classList.add('hidden');
@@ -1451,16 +1525,76 @@ document.addEventListener('DOMContentLoaded', async () => {
   function updatePartsTable(): void {
     const totalDur = state.audioDurationSec || (studioPlayer ? studioPlayer.getDuration() : 0);
     const bounds = [0, ...state.splitPoints, totalDur];
-    partsCount.textContent = `${bounds.length - 1} Part${bounds.length - 1 > 1 ? 's' : ''}`;
+    const totalParts = bounds.length - 1;
+    if (partsCount) {
+      partsCount.textContent = `${totalParts} Part${totalParts > 1 ? 's' : ''}`;
+    }
 
-    let html = '';
-    for (let i = 0; i < bounds.length - 1; i++) {
+    const PART_THEMES = [
+      { border: 'border-emerald-500/40', bg: 'bg-emerald-500/10', text: 'text-emerald-700 dark:text-emerald-300', dot: 'bg-emerald-500' },
+      { border: 'border-blue-500/40', bg: 'bg-blue-500/10', text: 'text-blue-700 dark:text-blue-300', dot: 'bg-blue-500' },
+      { border: 'border-purple-500/40', bg: 'bg-purple-500/10', text: 'text-purple-700 dark:text-purple-300', dot: 'bg-purple-500' },
+      { border: 'border-amber-500/40', bg: 'bg-amber-500/10', text: 'text-amber-700 dark:text-amber-300', dot: 'bg-amber-500' },
+      { border: 'border-pink-500/40', bg: 'bg-pink-500/10', text: 'text-pink-700 dark:text-pink-300', dot: 'bg-pink-500' },
+      { border: 'border-teal-500/40', bg: 'bg-teal-500/10', text: 'text-teal-700 dark:text-teal-300', dot: 'bg-teal-500' }
+    ];
+
+    let cardsHtml = '';
+    let tableHtml = '';
+
+    for (let i = 0; i < totalParts; i++) {
       const pStart = bounds[i];
       const pEnd = bounds[i + 1];
       const pDur = pEnd - pStart;
       const partNum = i + 1;
+      const theme = PART_THEMES[i % PART_THEMES.length];
+      const isLastPart = (i === totalParts - 1);
 
-      html += `
+      // 1. Interactive Card
+      cardsHtml += `
+        <div class="rounded-2xl border ${theme.border} bg-white dark:bg-slate-900/90 p-4 shadow-sm hover:shadow-md transition space-y-3">
+          <div class="flex items-center justify-between">
+            <div class="flex items-center gap-2">
+              <span class="w-2.5 h-2.5 rounded-full ${theme.dot}"></span>
+              <span class="text-xs font-bold uppercase tracking-wider ${theme.text}">Part ${partNum}</span>
+            </div>
+            <span class="text-xs font-mono font-semibold px-2 py-0.5 rounded-md ${theme.bg} ${theme.text}">
+              ${formatTime(pDur)}
+            </span>
+          </div>
+
+          <div class="flex items-baseline justify-between text-xs font-mono text-slate-600 dark:text-slate-300 bg-slate-50 dark:bg-slate-950 px-3 py-2 rounded-xl border border-slate-200/70 dark:border-slate-800/70">
+            <span>${formatTime(pStart)}</span>
+            <span class="text-slate-400">→</span>
+            <span>${formatTime(pEnd)}</span>
+          </div>
+
+          <!-- Preview & Slicing actions -->
+          <div class="flex items-center justify-between gap-1 pt-1">
+            <div class="flex items-center gap-1.5">
+              <button type="button" class="px-2.5 py-1.5 rounded-lg text-xs font-medium bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 transition cursor-pointer flex items-center gap-1" onclick="window.previewSlice(${pStart}, ${Math.min(pStart + 5, pEnd)})" title="Play first 5 seconds of this part">
+                <span>▶ Start</span>
+              </button>
+              <button type="button" class="px-2.5 py-1.5 rounded-lg text-xs font-medium bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 transition cursor-pointer flex items-center gap-1" onclick="window.previewSlice(${Math.max(pStart, pEnd - 5)}, ${pEnd})" title="Play last 5 seconds of this part">
+                <span>▶ End</span>
+              </button>
+            </div>
+
+            ${!isLastPart ? `
+              <div class="flex items-center gap-1">
+                <button type="button" class="px-1.5 py-1 rounded text-[11px] font-mono text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 transition cursor-pointer" onclick="window.nudgeSplit(${i}, -5)" title="Nudge split boundary 5s earlier">-5s</button>
+                <button type="button" class="px-1.5 py-1 rounded text-[11px] font-mono text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 transition cursor-pointer" onclick="window.nudgeSplit(${i}, 5)" title="Nudge split boundary 5s later">+5s</button>
+                <button type="button" class="p-1.5 rounded-lg text-rose-500 hover:bg-rose-500/10 transition cursor-pointer" onclick="window.removeSplit(${i})" title="Remove this split point">
+                  <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" /></svg>
+                </button>
+              </div>
+            ` : `<span class="text-[11px] text-slate-400 font-medium px-2">End of audio</span>`}
+          </div>
+        </div>
+      `;
+
+      // 2. Detailed Table Row
+      tableHtml += `
         <tr class="hover:bg-slate-50 dark:hover:bg-slate-900/50 transition">
           <td class="px-4 py-3 font-semibold text-emerald-600 dark:text-emerald-400">Part ${partNum}</td>
           <td class="px-4 py-3">${formatTime(pStart)}</td>
@@ -1485,7 +1619,9 @@ document.addEventListener('DOMContentLoaded', async () => {
       `;
     }
 
-    partsTableBody.innerHTML = html;
+    const cardsGrid = document.getElementById('partsCardsGrid');
+    if (cardsGrid) cardsGrid.innerHTML = cardsHtml;
+    if (partsTableBody) partsTableBody.innerHTML = tableHtml;
   }
 
   // Step 4: Launch Alignment

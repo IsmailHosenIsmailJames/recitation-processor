@@ -100,27 +100,37 @@ def normalize_to_16k_wav(input_path: str, output_path: str) -> str:
 
     return output_path
 
-def suggest_split_points(wav_path: str, target_part_duration_min: float = 15.0) -> List[float]:
+def suggest_split_points(
+    wav_path: str,
+    target_part_duration_min: Optional[float] = None,
+    num_parts: Optional[int] = None
+) -> List[float]:
     """
-    Analyzes audio for silence regions and suggests split points every target_part_duration_min
-    minutes (or proportionately if audio is shorter) at natural pauses.
+    Analyzes audio for silence regions and suggests split points at natural pauses.
+    Supports either target_part_duration_min (e.g. 5.0, 10.0, 15.0) or num_parts (e.g. 4, 8, 12).
     Uses ffmpeg silencedetect filter.
     """
     duration = get_audio_duration_sec(wav_path)
     if duration <= 120.0:  # Audio <= 2 mins, no splitting needed
         return []
 
-    # Choose target interval based on total duration
-    if duration > 3600:       # > 1 hour: split every ~15-20 min
-        interval_sec = min(15 * 60, duration / 4)
-    elif duration > 1200:     # > 20 mins: split every ~8-10 min
-        interval_sec = min(8 * 60, duration / 3)
-    elif duration > 300:      # > 5 mins: split every ~3-5 min
-        interval_sec = min(4 * 60, duration / 2)
+    # Determine target interval in seconds
+    if num_parts is not None and num_parts > 1:
+        interval_sec = duration / float(num_parts)
+    elif target_part_duration_min is not None and target_part_duration_min > 0:
+        interval_sec = float(target_part_duration_min) * 60.0
     else:
-        interval_sec = duration / 2
+        # Default smart intervals based on duration
+        if duration > 3600:       # > 1 hour: target ~10 min parts
+            interval_sec = 10.0 * 60.0
+        elif duration > 1200:     # > 20 mins: target ~8 min parts
+            interval_sec = 8.0 * 60.0
+        elif duration > 300:      # > 5 mins: target ~4 min parts
+            interval_sec = 4.0 * 60.0
+        else:
+            interval_sec = duration / 2.0
 
-    # Run ffmpeg silencedetect to find all pauses > 0.6s
+    # Run ffmpeg silencedetect to find all pauses > 0.5s
     cmd = [
         "ffmpeg",
         "-i", wav_path,
@@ -146,27 +156,33 @@ def suggest_split_points(wav_path: str, target_part_duration_min: float = 15.0) 
     # For each interval multiple, find the closest silence point
     splits = []
     target_time = interval_sec
-    while target_time < (duration - 60.0): # avoid split in the last minute
+    min_tail_sec = max(90.0, interval_sec * 0.4)
+
+    while target_time < (duration - min_tail_sec):
         # Search candidate silences within [target_time - 90s, target_time + 90s]
         candidates = [p for p in silence_points if abs(p - target_time) <= 90.0]
         if candidates:
-            # Pick the closest candidate
             best = min(candidates, key=lambda x: abs(x - target_time))
             splits.append(round(best, 2))
             target_time = best + interval_sec
         else:
-            # Fallback to closest anywhere in [target_time - 180s, target_time + 180s]
             wider = [p for p in silence_points if abs(p - target_time) <= 180.0]
             if wider:
                 best = min(wider, key=lambda x: abs(x - target_time))
                 splits.append(round(best, 2))
                 target_time = best + interval_sec
             else:
-                # If no silence detected at all, take the exact target
                 splits.append(round(target_time, 2))
                 target_time += interval_sec
 
-    return sorted(list(set(splits)))
+    # Deduplicate and ensure boundaries are well-spaced
+    final_splits = []
+    for s in sorted(list(set(splits))):
+        if s > 30.0 and s < (duration - 60.0):
+            if not final_splits or (s - final_splits[-1] >= 60.0):
+                final_splits.append(s)
+
+    return final_splits
 
 def slice_audio_into_parts(
     normalized_wav_path: str,

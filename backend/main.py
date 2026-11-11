@@ -379,8 +379,14 @@ def api_suggest_splits(payload: Dict[str, Any]):
     job = ensure_job(job_id)
 
     normalized_wav = job["normalized_wav"]
+    target_part_duration_min = payload.get("target_part_duration_min")
+    num_parts = payload.get("num_parts")
     try:
-        suggested = suggest_split_points(normalized_wav)
+        suggested = suggest_split_points(
+            normalized_wav,
+            target_part_duration_min=float(target_part_duration_min) if target_part_duration_min is not None else None,
+            num_parts=int(num_parts) if num_parts is not None else None
+        )
         return {
             "job_id": job_id,
             "suggested_splits": suggested,

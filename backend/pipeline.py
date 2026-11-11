@@ -414,98 +414,151 @@ def trim_trailing_silence_rms(
     trimmed_duration = (trim_frame * frame_len) / sr
     return min(float(len(audio_np) / sr), max(0.1, trimmed_duration))
 
+def build_reconciled_ayah_words(
+    canonical_words: List[str],
+    matches_dict: Dict[int, Dict[str, Any]],
+    ayah_start_limit: Optional[int] = None,
+    ayah_end_limit: Optional[int] = None
+) -> List[Dict[str, Any]]:
+    """
+    Mandatory Sacred Word Reconciliation:
+    Uses exact acoustic timestamps from Global DP alignment for matched words,
+    and cleanly interpolates any omitted/untranscribed particles in their natural gaps.
+    Every single canonical Uthmani word is guaranteed to exist with 100% strict
+    chronological non-overlapping timestamps matching the reciter's voice.
+    """
+    num_words = len(canonical_words)
+    if num_words == 0:
+        return []
+
+    words_out: List[Optional[Dict[str, Any]]] = [None] * num_words
+
+    # 1. Populate direct acoustic matches from Whisper/DP
+    for i in range(num_words):
+        w_idx = i + 1
+        if w_idx in matches_dict:
+            m = matches_dict[w_idx]
+            s_ms = int(round(m["start"] * 1000))
+            e_ms = int(round(m["end"] * 1000))
+            if e_ms <= s_ms:
+                e_ms = s_ms + max(60, len(canonical_words[i]) * 50)
+            words_out[i] = {
+                "word_index": w_idx,
+                "text_uthmani": canonical_words[i],
+                "start_ms": s_ms,
+                "end_ms": e_ms,
+                "matched": True
+            }
+
+    # 2. Fill gaps for unmatched canonical words
+    for i in range(num_words):
+        if words_out[i] is None:
+            # Find nearest preceding matched word
+            prev_i = i - 1
+            while prev_i >= 0 and words_out[prev_i] is None:
+                prev_i -= 1
+
+            # Find nearest following matched word
+            next_i = i + 1
+            while next_i < num_words and words_out[next_i] is None:
+                next_i += 1
+
+            gap_len = next_i - prev_i - 1
+
+            if prev_i >= 0 and next_i < num_words:
+                # Internal gap between two verified words
+                gap_start_ms = words_out[prev_i]["end_ms"]
+                gap_end_ms = words_out[next_i]["start_ms"]
+                if gap_end_ms <= gap_start_ms:
+                    gap_span = max(100 * gap_len, 250 * gap_len)
+                    gap_start_ms = max(0, words_out[prev_i]["start_ms"] + 50)
+                    gap_end_ms = gap_start_ms + gap_span
+
+                sub_chars = [max(1, len(canonical_words[k])) for k in range(prev_i + 1, next_i)]
+                tot_chars = sum(sub_chars)
+                cur_t = float(gap_start_ms)
+                span = float(gap_end_ms - gap_start_ms)
+                for k_rel, k_idx in enumerate(range(prev_i + 1, next_i)):
+                    fraction = sub_chars[k_rel] / tot_chars
+                    w_dur = max(60, int(round(span * fraction)))
+                    words_out[k_idx] = {
+                        "word_index": k_idx + 1,
+                        "text_uthmani": canonical_words[k_idx],
+                        "start_ms": int(cur_t),
+                        "end_ms": int(cur_t + w_dur),
+                        "matched": False
+                    }
+                    cur_t += w_dur
+            elif prev_i >= 0:
+                # Unmatched words at the end of the Ayah
+                cur_t = words_out[prev_i]["end_ms"]
+                for k_idx in range(prev_i + 1, num_words):
+                    dur = max(120, len(canonical_words[k_idx]) * 75)
+                    words_out[k_idx] = {
+                        "word_index": k_idx + 1,
+                        "text_uthmani": canonical_words[k_idx],
+                        "start_ms": int(cur_t),
+                        "end_ms": int(cur_t + dur),
+                        "matched": False
+                    }
+                    cur_t += dur
+            elif next_i < num_words:
+                # Unmatched words at the start of the Ayah
+                end_anchor = words_out[next_i]["start_ms"]
+                missing_count = next_i
+                dur_per_word = 350
+                tot_need = missing_count * dur_per_word
+                base_start = max(0 if ayah_start_limit is None else ayah_start_limit, end_anchor - tot_need)
+                step = (end_anchor - base_start) / max(1, missing_count)
+                for k_idx in range(next_i):
+                    words_out[k_idx] = {
+                        "word_index": k_idx + 1,
+                        "text_uthmani": canonical_words[k_idx],
+                        "start_ms": int(round(base_start + k_idx * step)),
+                        "end_ms": int(round(base_start + (k_idx + 1) * step)),
+                        "matched": False
+                    }
+            else:
+                # Completely unmatched Ayah fallback
+                base_start = 0 if ayah_start_limit is None else ayah_start_limit
+                step = 350
+                for k_idx in range(num_words):
+                    words_out[k_idx] = {
+                        "word_index": k_idx + 1,
+                        "text_uthmani": canonical_words[k_idx],
+                        "start_ms": int(base_start + k_idx * step),
+                        "end_ms": int(base_start + (k_idx + 1) * step),
+                        "matched": False
+                    }
+
+    # 3. Strictly monotonic non-overlapping smoothing
+    res: List[Dict[str, Any]] = [w for w in words_out if w is not None]
+    for i in range(len(res) - 1):
+        if res[i]["end_ms"] > res[i + 1]["start_ms"]:
+            mid = (res[i]["end_ms"] + res[i + 1]["start_ms"]) // 2
+            res[i]["end_ms"] = max(res[i]["start_ms"] + 40, mid)
+            res[i + 1]["start_ms"] = res[i]["end_ms"]
+
+    return res
+
 def reconcile_word_segments(
     detected_segments: List[Dict[str, Any]],
     expected_words: List[str],
     ayah_start_ms: int,
     ayah_end_ms: int
 ) -> List[Dict[str, Any]]:
-    """
-    Mandatory Word-Count Reconciliation:
-    The canonical Quran text is sacred and MUST match the exact Uthmani word list 100%:
-      - If len(detected) > len(expected): iteratively merge the two adjacent word segments
-        that have the smallest time gap between them until counts match.
-      - If len(detected) < len(expected): iteratively split the longest duration word segment
-        into two equal halves until counts match.
-      - If detected is empty: uniformly partition [ayah_start_ms, ayah_end_ms] across expected words.
-      - Zip reconciled [start_ms, end_ms] with expected_words so every single canonical word
-        has a guaranteed, continuous start and end timestamp.
-    """
+    """Legacy compatibility wrapper."""
     num_expected = len(expected_words)
     if num_expected == 0:
         return []
-
-    if not detected_segments:
-        total_span = max(100, ayah_end_ms - ayah_start_ms)
-        step = total_span / num_expected
-        reconciled = []
-        for i, word in enumerate(expected_words):
-            w_start = int(round(ayah_start_ms + i * step))
-            w_end = int(round(ayah_start_ms + (i + 1) * step))
-            reconciled.append({
-                "word_index": i + 1,
-                "text_uthmani": word,
-                "start_ms": w_start,
-                "end_ms": w_end
-            })
-        return reconciled
-
-    segs = [{"start_ms": float(s["start_ms"]), "end_ms": float(s["end_ms"])} for s in detected_segments]
-    segs.sort(key=lambda s: s["start_ms"])
-
-    while len(segs) > num_expected:
-        min_gap = float("inf")
-        merge_idx = 0
-        for i in range(len(segs) - 1):
-            gap = segs[i + 1]["start_ms"] - segs[i]["end_ms"]
-            if gap < min_gap:
-                min_gap = gap
-                merge_idx = i
-
-        merged_seg = {
-            "start_ms": segs[merge_idx]["start_ms"],
-            "end_ms": max(segs[merge_idx]["end_ms"], segs[merge_idx + 1]["end_ms"])
+    matches = {}
+    for i, s in enumerate(detected_segments[:num_expected]):
+        matches[i + 1] = {
+            "start": float(s["start_ms"]) / 1000.0,
+            "end": float(s["end_ms"]) / 1000.0,
+            "word": s.get("text", "")
         }
-        segs = segs[:merge_idx] + [merged_seg] + segs[merge_idx + 2 :]
-
-    while len(segs) < num_expected:
-        max_dur = -1.0
-        split_idx = 0
-        for i, s in enumerate(segs):
-            dur = s["end_ms"] - s["start_ms"]
-            if dur > max_dur:
-                max_dur = dur
-                split_idx = i
-
-        target = segs[split_idx]
-        mid = (target["start_ms"] + target["end_ms"]) / 2.0
-        seg1 = {"start_ms": target["start_ms"], "end_ms": mid}
-        seg2 = {"start_ms": mid, "end_ms": target["end_ms"]}
-        segs = segs[:split_idx] + [seg1, seg2] + segs[split_idx + 1 :]
-
-    # Strictly monotonic proportional distribution inside [ayah_start_ms, ayah_end_ms]
-    raw_durations = [max(50.0, s["end_ms"] - s["start_ms"]) for s in segs]
-    total_raw_dur = sum(raw_durations)
-    available_span = max(float(num_expected * 60), float(ayah_end_ms - ayah_start_ms))
-    scale_factor = available_span / total_raw_dur if total_raw_dur > 0 else 1.0
-
-    curr_t = float(ayah_start_ms)
-    result = []
-    for i, word in enumerate(expected_words):
-        w_dur = raw_durations[i] * scale_factor
-        w_start = curr_t
-        w_end = curr_t + w_dur
-        curr_t = w_end
-        result.append({
-            "word_index": i + 1,
-            "text_uthmani": word,
-            "start_ms": int(round(w_start)),
-            "end_ms": int(round(w_end))
-        })
-    if result:
-        result[-1]["end_ms"] = ayah_end_ms
-
-    return result
+    return build_reconciled_ayah_words(expected_words, matches, ayah_start_ms, ayah_end_ms)
 
 def is_standalone_istiadha(text: str) -> bool:
     norm = normalize_arabic(text)
@@ -591,11 +644,11 @@ def run_alignment_pipeline(
         "basmala": None
     }
 
-    # Stage 1: Inspect opening audio (first 12 seconds) for Isti'adha / Basmala
+    # Stage 1: Inspect opening audio (up to first 35 seconds) for Isti'adha / Basmala
     rec_offset_sec = recitation_start_sec or 0.0
     if expect_istiadha or expect_basmala:
         notify("preamble", 15, "Inspecting opening audio for Isti'adha and Basmala...")
-        head_dur = min(12.0, total_audio_duration_sec)
+        head_dur = min(35.0, total_audio_duration_sec)
         head_audio = audio_np[: int(head_dur * sr)]
         try:
             head_segs, _ = whisper_model.transcribe_original(
@@ -658,54 +711,71 @@ def run_alignment_pipeline(
             logger.warning(f"Error inspecting preambles: {e}")
 
     # Stage 2: Transcribe Full Recitation Audio with faster-whisper
+    # Auto-partition long audio into rolling 60s-90s sub-chunks to eliminate Whisper attention drift
     all_transcribed_words = []
     num_workers = get_num_workers()
 
     parallel_tasks = []
+    target_subchunk_sec = 75.0
+    subchunk_overlap_sec = 2.5
+
     if len(parts_meta) > 1:
-        # User explicitly specified split points in Web Studio
+        # User specified split points: subdivide each part if it exceeds 90s for optimal Whisper precision
+        part_task_counter = 1
         for p in parts_meta:
-            s_sec = float(p["start_sec"])
-            e_sec = float(p["end_sec"])
-            s_idx = int(s_sec * sr)
-            e_idx = int(e_sec * sr)
-            parallel_tasks.append({
-                "part_index": p["part_index"],
-                "start_sec": s_sec,
-                "end_sec": e_sec,
-                "audio": audio_np[s_idx:e_idx] if s_idx < len(audio_np) else p["part_file"]
-            })
-    else:
-        # Auto-partition audio into parallel chunks matching allocated worker threads
-        # Ensures 100% CPU multi-core utilization instead of stalling on a single thread
-        chunk_count = min(num_workers, max(2, int(total_audio_duration_sec // 45.0))) if total_audio_duration_sec > 45.0 else 1
-        if chunk_count > 1:
-            step = total_audio_duration_sec / chunk_count
-            overlap = 1.0  # 1.0s overlap to avoid cutting words at boundaries
-            for i in range(chunk_count):
-                s_sec = max(0.0, i * step - (overlap if i > 0 else 0.0))
-                e_sec = min(total_audio_duration_sec, (i + 1) * step + (overlap if i < chunk_count - 1 else 0.0))
-                s_idx = int(s_sec * sr)
-                e_idx = int(e_sec * sr)
+            p_s = float(p["start_sec"])
+            p_e = float(p["end_sec"])
+            p_dur = p_e - p_s
+            if p_dur <= 90.0:
+                s_idx = int(p_s * sr)
+                e_idx = int(p_e * sr)
                 parallel_tasks.append({
-                    "part_index": i + 1,
-                    "start_sec": s_sec,
-                    "end_sec": e_sec,
+                    "part_index": part_task_counter,
+                    "start_sec": p_s,
+                    "end_sec": p_e,
                     "audio": audio_np[s_idx:e_idx]
                 })
-        else:
+                part_task_counter += 1
+            else:
+                cur_t = p_s
+                while cur_t < p_e:
+                    sub_e = min(p_e, cur_t + target_subchunk_sec)
+                    s_idx = int(cur_t * sr)
+                    e_idx = int(sub_e * sr)
+                    parallel_tasks.append({
+                        "part_index": part_task_counter,
+                        "start_sec": cur_t,
+                        "end_sec": sub_e,
+                        "audio": audio_np[s_idx:e_idx]
+                    })
+                    part_task_counter += 1
+                    if sub_e >= p_e:
+                        break
+                    cur_t += (target_subchunk_sec - subchunk_overlap_sec)
+    else:
+        # Whole audio single-pass: rolling ~75s sub-chunks across workers
+        cur_t = 0.0
+        part_task_counter = 1
+        while cur_t < total_audio_duration_sec:
+            sub_e = min(total_audio_duration_sec, cur_t + target_subchunk_sec)
+            s_idx = int(cur_t * sr)
+            e_idx = int(sub_e * sr)
             parallel_tasks.append({
-                "part_index": 1,
-                "start_sec": 0.0,
-                "end_sec": total_audio_duration_sec,
-                "audio": audio_np
+                "part_index": part_task_counter,
+                "start_sec": cur_t,
+                "end_sec": sub_e,
+                "audio": audio_np[s_idx:e_idx]
             })
+            part_task_counter += 1
+            if sub_e >= total_audio_duration_sec:
+                break
+            cur_t += (target_subchunk_sec - subchunk_overlap_sec)
 
     total_chunks = len(parallel_tasks)
     notify(
         "transcribe_start",
         20,
-        f"Transcribing audio stream across {total_chunks} parallel workers ({num_workers} threads allocated)..."
+        f"Transcribing audio stream across {total_chunks} chunks ({num_workers} parallel workers allocated)..."
     )
 
     def transcribe_chunk_task(task):
@@ -749,7 +819,7 @@ def run_alignment_pipeline(
                 extra={"completed_chunks": completed_chunks, "total_chunks": total_chunks}
             )
 
-    # Sort parts by part_index and merge words
+    # Sort parts by part_index and merge words with clean overlap deduplication
     part_results.sort(key=lambda x: x[0])
     for _, p_words in part_results:
         for w in p_words:
@@ -757,8 +827,13 @@ def run_alignment_pipeline(
             if w["end"] <= rec_offset_sec:
                 continue
             # Deduplicate any overlap across parts
-            if all_transcribed_words and w["start"] < all_transcribed_words[-1]["end"] - 0.8:
-                continue
+            if all_transcribed_words:
+                last_w = all_transcribed_words[-1]
+                if w["start"] < last_w["end"] - 0.4:
+                    if fuzz.ratio(normalize_arabic(w["word"]), normalize_arabic(last_w["word"])) >= 70:
+                        continue
+                    if w["end"] <= last_w["end"]:
+                        continue
             all_transcribed_words.append(w)
 
     notify("transcribe_done", 45, f"Transcribed {len(all_transcribed_words)} spoken words across recording.")
@@ -806,18 +881,55 @@ def run_alignment_pipeline(
     aligned_pairs = backtrack_alignment(dp, sim_matrix, gap_penalty=-0.5)
     logger.info(f"Global Alignment completed: {len(aligned_pairs)} matched word pairs.")
 
-    # Group matched words by Ayah number
-    ayah_matched_words = {a["number_in_surah"]: [] for a in canonical_ayahs}
+    # Group matched words by Ayah number and word index
+    dp_ayah_word_map: Dict[int, Dict[int, Dict[str, Any]]] = {a["number_in_surah"]: {} for a in canonical_ayahs}
     for c_idx, t_idx in aligned_pairs:
-        a_num = canon_flat[c_idx]["ayah_number"]
-        ayah_matched_words[a_num].append(all_transcribed_words[t_idx])
+        c_entry = canon_flat[c_idx]
+        a_num = c_entry["ayah_number"]
+        w_idx = c_entry["word_idx"]
+        dp_ayah_word_map[a_num][w_idx] = all_transcribed_words[t_idx]
+
+    # Stage 4: Sacred Word Reconciliation & Natural Ayah Boundaries
+    notify("alignment_start", 50, f"Reconciling exact word timestamps for {total_ayahs} Ayahs...")
+
+    aligned_ayahs_output = []
+    for idx, a in enumerate(canonical_ayahs):
+        a_num = a["number_in_surah"]
+        exp_words = a["words"]
+        canon_text = a["text_uthmani"]
+
+        # Reconcile exact word timestamps from DP matches
+        reconciled_words = build_reconciled_ayah_words(
+            canonical_words=exp_words,
+            matches_dict=dp_ayah_word_map.get(a_num, {})
+        )
+
+        a_start_ms = reconciled_words[0]["start_ms"] if reconciled_words else 0
+        a_end_ms = reconciled_words[-1]["end_ms"] if reconciled_words else 0
+
+        aligned_ayahs_output.append({
+            "ayah_number": a_num,
+            "text_uthmani": canon_text,
+            "start_ms": a_start_ms,
+            "end_ms": a_end_ms,
+            "duration_ms": max(100, a_end_ms - a_start_ms),
+            "word_count": len(reconciled_words),
+            "words": reconciled_words
+        })
+
+        pct = 50 + int(((idx + 1) / max(1, total_ayahs)) * 48)
+        notify(
+            "ayah_aligned",
+            min(98, pct),
+            f"Aligned Ayah {a_num}/{total_ayahs} ({len(reconciled_words)} words)",
+            {"current_ayah": a_num, "total_ayahs": total_ayahs}
+        )
 
     # Finalize Basmala anchor if marked by user and not yet detected
     first_ayah_num = canonical_ayahs[0]["number_in_surah"]
-    first_ayah_matches = ayah_matched_words.get(first_ayah_num, [])
     if expect_basmala and (surah_number > 1 or start_a > 1) and not preamble_meta["has_basmala"]:
-        if first_ayah_matches and first_ayah_matches[0]["start"] > 1.2:
-            bas_end_ms = int(round(first_ayah_matches[0]["start"] * 1000))
+        if aligned_ayahs_output and aligned_ayahs_output[0]["start_ms"] > 1500:
+            bas_end_ms = aligned_ayahs_output[0]["start_ms"]
             preamble_meta["has_basmala"] = True
             preamble_meta["basmala"] = {
                 "text": "بِسْمِ ٱللَّهِ ٱلرَّحْمَٰنِ ٱلرَّحِيمِ",
@@ -826,134 +938,6 @@ def run_alignment_pipeline(
                 "duration_ms": bas_end_ms - (preamble_meta["istiadha"]["end_ms"] if preamble_meta["has_istiadha"] else 0)
             }
             logger.info(f"Anchored Basmala preamble before Ayah {first_ayah_num}: [{preamble_meta['basmala']['start_ms']}ms - {bas_end_ms}ms]")
-
-    # Stage 4: Determine Ayah Boundaries & Parallel Micro-Alignment
-    notify("alignment_start", 50, f"Aligning {total_ayahs} Ayahs in parallel across {num_workers} workers...")
-
-    # Determine baseline boundary [start_sec, end_sec] for each Ayah
-    ayah_tasks = []
-    prev_boundary_sec = 0.0
-    if preamble_meta["has_basmala"]:
-        prev_boundary_sec = preamble_meta["basmala"]["end_ms"] / 1000.0
-    elif preamble_meta["has_istiadha"]:
-        prev_boundary_sec = preamble_meta["istiadha"]["end_ms"] / 1000.0
-
-    # Pre-extract clean word clusters for each Ayah to enable lookahead boundary planning
-    ayah_clusters = []
-    for idx, a in enumerate(canonical_ayahs):
-        a_num = a["number_in_surah"]
-        m_words = ayah_matched_words.get(a_num, [])
-        valid_words = []
-        if m_words:
-            clusters = [[m_words[0]]]
-            for w in m_words[1:]:
-                if w["start"] - clusters[-1][-1]["end"] < 4.0:
-                    clusters[-1].append(w)
-                else:
-                    clusters.append([w])
-            valid_words = max(clusters, key=len)
-        ayah_clusters.append(valid_words)
-
-    for idx, a in enumerate(canonical_ayahs):
-        a_num = a["number_in_surah"]
-        exp_words = a["words"]
-        canon_text = a["text_uthmani"]
-        exp_count = max(1, len(exp_words))
-
-        # Expected duration bounds: typical Quranic recitation rate is 0.4s - 2.8s per word
-        min_expected_dur = max(1.5, exp_count * 0.40)
-        max_expected_dur = max(4.0, exp_count * 2.80)
-
-        c = ayah_clusters[idx]
-        if idx == 0:
-            a_start_sec = max(prev_boundary_sec, (c[0]["start"] - 0.20) if c else prev_boundary_sec)
-        else:
-            cand_s = (c[0]["start"] - 0.20) if c else prev_boundary_sec
-            a_start_sec = max(prev_boundary_sec, cand_s)
-
-        # Look ahead for the onset of the next matched Ayah
-        next_s = None
-        for k in range(idx + 1, len(canonical_ayahs)):
-            if ayah_clusters[k]:
-                next_s = ayah_clusters[k][0]["start"] - 0.15
-                break
-
-        if idx == len(canonical_ayahs) - 1:
-            # Final Ayah: extend to natural conclusion of the recording
-            a_end_sec = total_audio_duration_sec
-        elif next_s is not None and next_s > a_start_sec:
-            # Lookahead boundary: extend audio slice up to next Ayah's onset so prolonged madd/tajweed is captured
-            a_end_sec = min(total_audio_duration_sec - 0.5, max(a_start_sec + min_expected_dur, next_s))
-        else:
-            raw_e = c[-1]["end"] if c else (a_start_sec + exp_count * 1.5)
-            a_end_sec = min(total_audio_duration_sec - 0.5, max(a_start_sec + min_expected_dur, raw_e + 0.5))
-
-        prev_boundary_sec = a_end_sec
-
-        ayah_tasks.append({
-            "ayah_number": a_num,
-            "canonical_text": canon_text,
-            "expected_words": exp_words,
-            "start_sec": a_start_sec,
-            "end_sec": a_end_sec,
-            "audio_slice": audio_np[int(a_start_sec * sr) : int(a_end_sec * sr)]
-        })
-
-    # Parallel Micro Forced Alignment with Stable-TS
-    def align_single_ayah_task(task):
-        a_num = task["ayah_number"]
-        canon = task["canonical_text"]
-        exp_words = task["expected_words"]
-        a_start_ms = int(round(task["start_sec"] * 1000))
-        a_end_ms = int(round(task["end_sec"] * 1000))
-        a_audio = task["audio_slice"]
-
-        detected = []
-        try:
-            aligned = whisper_model.align(a_audio, canon, language="ar")
-            if hasattr(aligned, "all_words"):
-                for w in aligned.all_words():
-                    w_s = a_start_ms + int(round(w.start * 1000))
-                    w_e = a_start_ms + int(round(w.end * 1000))
-                    detected.append({"text": w.word, "start_ms": w_s, "end_ms": w_e})
-        except Exception as e:
-            logger.warning(f"Micro-alignment error on Ayah {a_num}: {e}")
-
-        # If micro-align failed or returned no words, fall back to global DP matched words
-        if not detected and a_num in ayah_matched_words and ayah_matched_words[a_num]:
-            for w in ayah_matched_words[a_num]:
-                detected.append({
-                    "text": w["word"],
-                    "start_ms": int(round(w["start"] * 1000)),
-                    "end_ms": int(round(w["end"] * 1000))
-                })
-
-        reconciled = reconcile_word_segments(detected, exp_words, a_start_ms, a_end_ms)
-        return {
-            "ayah_number": a_num,
-            "text_uthmani": canon,
-            "start_ms": a_start_ms,
-            "end_ms": a_end_ms,
-            "duration_ms": max(100, a_end_ms - a_start_ms),
-            "word_count": len(reconciled),
-            "words": reconciled
-        }
-
-    aligned_ayahs_output = []
-    with ThreadPoolExecutor(max_workers=num_workers) as executor:
-        align_futures = {executor.submit(align_single_ayah_task, t): t["ayah_number"] for t in ayah_tasks}
-        completed_ayahs = 0
-        for fut in as_completed(align_futures):
-            res = fut.result()
-            aligned_ayahs_output.append(res)
-            completed_ayahs += 1
-            pct = 50 + int((completed_ayahs / max(1, total_ayahs)) * 48)
-            notify(
-                "ayah_aligned",
-                min(98, pct),
-                f"Aligned Ayah {res['ayah_number']}/{total_ayahs} ({res['word_count']} words)",
-                {"current_ayah": res["ayah_number"], "total_ayahs": total_ayahs}
-            )
 
     # Sort in Quranic sequence
     aligned_ayahs_output.sort(key=lambda x: x["ayah_number"])
