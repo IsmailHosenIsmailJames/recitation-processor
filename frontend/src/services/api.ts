@@ -10,26 +10,43 @@ import {
 } from '../types/api.ts';
 import { SurahMeta, AlignmentResult } from '../types/quran.ts';
 
+export const API_BASE = (
+  typeof window !== 'undefined' &&
+  (window.location.protocol === 'tauri:' ||
+   window.location.hostname === 'tauri.localhost' ||
+   (window as any).__TAURI_INTERNALS__ ||
+   (window as any).__TAURI__)
+) ? 'http://127.0.0.1:8000' : '';
+
+export function apiUrl(path?: string | null): string {
+  if (!path) return '';
+  if (path.startsWith('http://') || path.startsWith('https://') || path.startsWith('blob:') || path.startsWith('data:')) {
+    return path;
+  }
+  const cleanPath = path.startsWith('/') ? path : `/${path}`;
+  return `${API_BASE}${cleanPath}`;
+}
+
 export async function fetchHealth(): Promise<HealthResponse> {
-  const res = await fetch('/api/health');
+  const res = await fetch(apiUrl('/api/health'));
   if (!res.ok) throw new Error('Health check failed');
   return res.json();
 }
 
 export async function fetchHardware(): Promise<HardwareInfo> {
-  const res = await fetch('/api/hardware');
+  const res = await fetch(apiUrl('/api/hardware'));
   if (!res.ok) throw new Error('Hardware info failed');
   return res.json();
 }
 
 export async function fetchModels(): Promise<ModelsResponse> {
-  const res = await fetch('/api/models');
+  const res = await fetch(apiUrl('/api/models'));
   if (!res.ok) throw new Error('Failed to fetch available models');
   return res.json();
 }
 
 export async function updateHardwareConfig(threads: number): Promise<HardwareInfo> {
-  const res = await fetch('/api/hardware/config', {
+  const res = await fetch(apiUrl('/api/hardware/config'), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ threads })
@@ -39,7 +56,7 @@ export async function updateHardwareConfig(threads: number): Promise<HardwareInf
 }
 
 export async function fetchSurahs(): Promise<SurahMeta[]> {
-  const res = await fetch('/api/surahs');
+  const res = await fetch(apiUrl('/api/surahs'));
   if (!res.ok) throw new Error('Failed to load Surah catalog');
   const data = await res.json();
   return Array.isArray(data) ? data : (data.surahs || []);
@@ -67,7 +84,7 @@ export async function uploadAudioFile(
     formData.append('model_choice', modelChoice);
   }
 
-  const res = await fetch('/api/upload', {
+  const res = await fetch(apiUrl('/api/upload'), {
     method: 'POST',
     body: formData
   });
@@ -81,7 +98,7 @@ export async function uploadAudioFile(
 }
 
 export async function fetchSuggestedSplits(jobId: string): Promise<number[]> {
-  const res = await fetch('/api/suggest-splits', {
+  const res = await fetch(apiUrl('/api/suggest-splits'), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ job_id: jobId })
@@ -97,7 +114,7 @@ export async function fetchSuggestedSplits(jobId: string): Promise<number[]> {
 }
 
 export async function startAlignment(payload: AlignRequestPayload): Promise<void> {
-  const res = await fetch('/api/align', {
+  const res = await fetch(apiUrl('/api/align'), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload)
@@ -110,14 +127,14 @@ export async function startAlignment(payload: AlignRequestPayload): Promise<void
 }
 
 export async function fetchJobInfo(jobId: string): Promise<any> {
-  const res = await fetch(`/api/job/${jobId}`);
+  const res = await fetch(apiUrl(`/api/job/${jobId}`));
   if (!res.ok) throw new Error('Job not found on server');
   return res.json();
 }
 
 export async function saveJobClientState(jobId: string, payload: any): Promise<void> {
   try {
-    await fetch(`/api/job/${jobId}/save-state`, {
+    await fetch(apiUrl(`/api/job/${jobId}/save-state`), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload)
@@ -128,7 +145,7 @@ export async function saveJobClientState(jobId: string, payload: any): Promise<v
 }
 
 export async function startMultiAlignment(payload: MultiSegmentAlignRequestPayload): Promise<void> {
-  const res = await fetch('/api/align-multi', {
+  const res = await fetch(apiUrl('/api/align-multi'), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload)
@@ -142,7 +159,7 @@ export async function startMultiAlignment(payload: MultiSegmentAlignRequestPaylo
 
 export async function fetchAlignmentResult(jobId: string, maxAttempts = 30): Promise<AlignmentResult> {
   for (let attempt = 0; attempt < maxAttempts; attempt++) {
-    const res = await fetch(`/api/result/${jobId}`);
+    const res = await fetch(apiUrl(`/api/result/${jobId}`));
     if (!res.ok) {
       if (res.status === 404) throw new Error('Job not found');
       if (res.status >= 500) {
@@ -170,7 +187,7 @@ export function subscribeToProgress(
   onMessage: (event: ProgressEventPayload) => void,
   onError: (err: Event) => void
 ): EventSource {
-  const eventSource = new EventSource(`/api/progress/${jobId}`);
+  const eventSource = new EventSource(apiUrl(`/api/progress/${jobId}`));
   eventSource.onmessage = (e) => {
     try {
       const data: ProgressEventPayload = JSON.parse(e.data);

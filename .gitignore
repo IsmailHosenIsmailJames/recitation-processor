@@ -7,6 +7,11 @@ outputs/
 *.log
 node_modules/
 frontend/dist/
+src-tauri/target/
+src-tauri/gen/schemas/
+packaging/arch/pkg/
+packaging/arch/src/
+*.pkg.tar.zst
 models/
 .DS_Store
 *.mp3

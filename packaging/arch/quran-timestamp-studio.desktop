@@ -1,0 +1,9 @@
+[Desktop Entry]
+Name=Quran Timestamp Studio
+Comment=Quran Audio Forced Aligner & Interactive Timestamp Studio
+Exec=quran-timestamp-studio
+Icon=quran-timestamp-studio
+Terminal=false
+Type=Application
+Categories=AudioVideo;Audio;AudioVideoEditing;
+StartupWMClass=Quran Timestamp Studio

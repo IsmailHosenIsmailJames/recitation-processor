@@ -1,0 +1,20 @@
+{
+  "name": "recitation-processor",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Quran Audio Forced Aligner & Interactive Timestamp Studio",
+  "scripts": {
+    "frontend:dev": "npm --prefix frontend run dev",
+    "frontend:build": "npm --prefix frontend run build",
+    "tauri": "tauri",
+    "desktop:dev": "tauri dev",
+    "desktop:build": "tauri build",
+    "build:linux": "tauri build -b deb,rpm,appimage",
+    "build:rpm": "tauri build -b rpm",
+    "build:deb": "tauri build -b deb",
+    "build:appimage": "tauri build -b appimage"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.12.4"
+  }
+}

@@ -56,12 +56,43 @@ This script will:
 4. Pre-cache canonical Uthmani Quran data for instant offline use.
 
 ### 3. Launch Application
+
+#### Option A: Native Desktop App (Tauri)
+```bash
+./run-desktop.sh
+# or
+npm run desktop:dev
+```
+Launches the native standalone desktop application window with automated background backend lifecycle management.
+
+#### Option B: Local Web Server
 ```bash
 ./run.sh
 ```
 Open your browser to:
 ```
 http://localhost:8000
+```
+
+---
+
+## Desktop Packaging (Linux)
+
+Pre-built Linux packages are available in [Releases](https://github.com/IsmailHosenIsmailJames/recitation-processor/releases):
+- **Universal AppImage**: `Quran-Timestamp-Studio-0.1.0-x86_64.AppImage` (runs on Arch, Fedora, Debian, Ubuntu)
+- **Fedora / RHEL**: `Quran-Timestamp-Studio-0.1.0-1.x86_64.rpm`
+- **Arch Linux / CachyOS**: `quran-timestamp-studio-bin-0.1.0-1-x86_64.pkg.tar.zst`
+- **Debian / Ubuntu**: `Quran-Timestamp-Studio-0.1.0-amd64.deb`
+
+To build the installers yourself from source:
+```bash
+# Build all Linux installers (.rpm, .deb, .AppImage)
+npm run build:linux
+
+# Or individual formats:
+npm run build:rpm
+npm run build:deb
+npm run build:appimage
 ```
 
 ---

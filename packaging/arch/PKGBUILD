@@ -1,0 +1,23 @@
+# Maintainer: Ismail
+pkgname=quran-timestamp-studio-bin
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="Quran Audio Forced Aligner & Interactive Timestamp Studio"
+arch=('x86_64')
+license=('MIT')
+depends=('webkit2gtk-4.1' 'gtk3' 'ffmpeg')
+provides=('quran-timestamp-studio')
+conflicts=('quran-timestamp-studio')
+
+package() {
+    REPO_ROOT="${startdir}/../.."
+
+    # Install main desktop binary
+    install -Dm755 "${REPO_ROOT}/src-tauri/target/release/app" "${pkgdir}/usr/bin/quran-timestamp-studio"
+
+    # Install Desktop launcher entry
+    install -Dm644 "${startdir}/quran-timestamp-studio.desktop" "${pkgdir}/usr/share/applications/quran-timestamp-studio.desktop"
+
+    # Install icon
+    install -Dm644 "${REPO_ROOT}/src-tauri/icons/128x128.png" "${pkgdir}/usr/share/icons/hicolor/128x128/apps/quran-timestamp-studio.png"
+}

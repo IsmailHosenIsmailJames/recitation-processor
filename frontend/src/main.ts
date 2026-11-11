@@ -17,7 +17,8 @@ import {
   fetchAlignmentResult,
   subscribeToProgress,
   fetchJobInfo,
-  saveJobClientState
+  saveJobClientState,
+  apiUrl
 } from './services/api.ts';
 import { WaveSurferStudioController } from './services/player.ts';
 import { formatTime, renderKaraokeAyahs, setupKaraokeSync } from './components/karaoke.ts';
@@ -1216,9 +1217,9 @@ document.addEventListener('DOMContentLoaded', async () => {
       state.filename = file.name;
       state.audioDurationSec = data.duration_sec;
       state.audioDurationFormatted = data.duration_formatted;
-      state.audioUrl = data.audio_url;
+      state.audioUrl = apiUrl(data.audio_url);
       state.isVideo = Boolean(data.is_video);
-      state.videoUrl = data.video_url || null;
+      state.videoUrl = data.video_url ? apiUrl(data.video_url) : null;
       state.currentStep = 'step3';
 
       // Update Step 3 Summary badge
@@ -1606,10 +1607,10 @@ document.addEventListener('DOMContentLoaded', async () => {
 
       if (result.is_video !== undefined) {
         state.isVideo = Boolean(result.is_video);
-        state.videoUrl = result.video_url || state.videoUrl;
+        state.videoUrl = result.video_url ? apiUrl(result.video_url) : state.videoUrl;
       }
       if (!state.audioUrl && result.audio_url) {
-        state.audioUrl = result.audio_url;
+        state.audioUrl = apiUrl(result.audio_url);
       }
 
       step1Section.classList.add('hidden');
@@ -1618,7 +1619,7 @@ document.addEventListener('DOMContentLoaded', async () => {
       step4VerifySection.classList.remove('hidden');
       step4VerifySection.scrollIntoView({ behavior: 'smooth' });
 
-      downloadJsonBtn.href = `/api/export/${state.jobId}`;
+      downloadJsonBtn.href = apiUrl(`/api/export/${state.jobId}`);
       if (result.mode === 'salat_jammat' || (result.segments && result.segments.length > 0)) {
         downloadJsonBtn.download = `salat_jammat_${state.jobId?.slice(0, 8)}_timestamps.json`;
       } else {
@@ -1718,8 +1719,8 @@ document.addEventListener('DOMContentLoaded', async () => {
             state.jobId = session.jobId;
             state.filename = session.filename || null;
             state.isVideo = Boolean(session.isVideo);
-            state.videoUrl = session.videoUrl || null;
-            state.audioUrl = session.audioUrl || jobInfo.audio_url || null;
+            state.videoUrl = session.videoUrl ? apiUrl(session.videoUrl) : null;
+            state.audioUrl = apiUrl(session.audioUrl || jobInfo.audio_url || null);
             state.audioDurationSec = session.audioDurationSec || jobInfo.duration_sec || 0;
             state.audioDurationFormatted = session.audioDurationFormatted || jobInfo.duration_formatted || '00:00:00';
             state.splitPoints = session.splitPoints || [];
