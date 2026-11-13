@@ -2,11 +2,25 @@
  * Sacred Quran & Timestamping Domain Types
  */
 
+export interface WordInterval {
+  start_ms: number;
+  end_ms: number;
+  is_repeat: boolean;
+}
+
+export interface TimelineSegment {
+  word_index: number;
+  start_ms: number;
+  end_ms: number;
+  is_repeat: boolean;
+}
+
 export interface WordTimestamp {
   word_index: number;
   text_uthmani: string;
   start_ms: number;
   end_ms: number;
+  intervals?: WordInterval[];
 }
 
 export interface AyahTimestamp {
@@ -17,6 +31,7 @@ export interface AyahTimestamp {
   duration_ms: number;
   word_count: number;
   words: WordTimestamp[];
+  timeline_segments?: TimelineSegment[];
   segment_id?: number;
   segment_label?: string;
   surah_number?: number;

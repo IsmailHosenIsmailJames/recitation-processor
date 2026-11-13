@@ -560,6 +560,226 @@ def reconcile_word_segments(
         }
     return build_reconciled_ayah_words(expected_words, matches, ayah_start_ms, ayah_end_ms)
 
+def extract_ayah_repetitions_and_timeline(
+    canonical_words: List[str],
+    reconciled_words: List[Dict[str, Any]],
+    spoken_words: List[Dict[str, Any]]
+) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+    """
+    Detects repeated words and retracing (Waqf & Ibtida') in spoken recitation.
+    Aligns spoken transcribed words against the Ayah's canonical words, extracts
+    all playback intervals per canonical word, and constructs the chronological
+    timeline_segments sequence.
+    """
+    norm_c = [normalize_arabic(w) for w in canonical_words]
+    K = len(canonical_words)
+    M = len(spoken_words)
+
+    if M == 0 or K == 0:
+        for w in reconciled_words:
+            w['intervals'] = [{'start_ms': w['start_ms'], 'end_ms': w['end_ms'], 'is_repeat': False}]
+        timeline_segments = [
+            {'word_index': w['word_index'], 'start_ms': w['start_ms'], 'end_ms': w['end_ms'], 'is_repeat': False}
+            for w in reconciled_words
+        ]
+        return reconciled_words, timeline_segments
+
+    norm_s = [normalize_arabic(s['word']) for s in spoken_words]
+
+    DP: Dict[Tuple[int, int], float] = {}
+    Parent: Dict[Tuple[int, int], Optional[int]] = {}
+
+    def match_score(s_idx: int, c_idx: int) -> float:
+        if norm_c[c_idx] == norm_s[s_idx]:
+            return 100.0
+        # Words of 3 letters or fewer MUST match exactly (avoids mapping fragments like 'ما' to 'بما' or 'له' to 'لهم')
+        if len(norm_c[c_idx]) <= 3 or len(norm_s[s_idx]) <= 3:
+            return -50.0
+        score = float(fuzz.ratio(norm_c[c_idx], norm_s[s_idx]))
+        return score if score >= 75 else -50.0
+
+    # Step j = 0
+    for i in range(K):
+        m_sc = match_score(0, i)
+        if m_sc > 0:
+            start_penalty = i * 2.0
+            DP[(0, i)] = m_sc - start_penalty
+            Parent[(0, i)] = None
+    DP[(0, -1)] = 0.0
+    Parent[(0, -1)] = None
+
+    # Step j = 1..M-1
+    for j in range(1, M):
+        for curr_i in range(K):
+            m_sc = match_score(j, curr_i)
+            if m_sc < 0:
+                continue
+            best_prev_val = -float('inf')
+            best_prev_i = None
+            for prev_i in range(-1, K):
+                if (j - 1, prev_i) not in DP:
+                    continue
+                if prev_i == -1:
+                    trans_cost = 5.0
+                elif curr_i == prev_i + 1:
+                    trans_cost = 0.0
+                elif curr_i == prev_i:
+                    trans_cost = 30.0
+                elif curr_i < prev_i:
+                    jump = prev_i - curr_i
+                    trans_cost = 50.0 + jump * 2.0
+                else:
+                    skip = curr_i - prev_i - 1
+                    trans_cost = 25.0 * skip
+                val = DP[(j - 1, prev_i)] + m_sc - trans_cost
+                if val > best_prev_val:
+                    best_prev_val = val
+                    best_prev_i = prev_i
+            if best_prev_i is not None:
+                DP[(j, curr_i)] = best_prev_val
+                Parent[(j, curr_i)] = best_prev_i
+
+        # Option for s[j] to be skipped as noise
+        best_prev_val = -float('inf')
+        best_prev_i = None
+        for prev_i in range(-1, K):
+            if (j - 1, prev_i) in DP:
+                val = DP[(j - 1, prev_i)] - 20.0
+                if val > best_prev_val:
+                    best_prev_val = val
+                    best_prev_i = prev_i
+        if best_prev_i is not None:
+            DP[(j, -1)] = best_prev_val
+            Parent[(j, -1)] = best_prev_i
+
+    best_last_i = None
+    best_last_val = -float('inf')
+    for i in range(K):
+        if (M - 1, i) in DP and DP[(M - 1, i)] > best_last_val:
+            best_last_val = DP[(M - 1, i)]
+            best_last_i = i
+
+    if best_last_i is None or best_last_val <= 0:
+        for w in reconciled_words:
+            w['intervals'] = [{'start_ms': w['start_ms'], 'end_ms': w['end_ms'], 'is_repeat': False}]
+        timeline_segments = [
+            {'word_index': w['word_index'], 'start_ms': w['start_ms'], 'end_ms': w['end_ms'], 'is_repeat': False}
+            for w in reconciled_words
+        ]
+        return reconciled_words, timeline_segments
+
+    path = []
+    cur_i = best_last_i
+    for j in range(M - 1, -1, -1):
+        path.append((j, cur_i))
+        cur_i = Parent.get((j, cur_i))
+    path.reverse()
+
+    # Filter raw path to keep genuine words and eliminate stray fragments/hallucinations
+    matched_spoken = [(s_idx, c_idx) for (s_idx, c_idx) in path if c_idx >= 0]
+
+    # Verify candidate repeats:
+    # A repeated utterance of word c_idx is only valid if:
+    # 1. It is part of a multi-word sequence continuation (i.e. c_idx+1 follows it), OR
+    # 2. It is a substantial multisyllabic word (length >= 4 and duration >= 700ms),
+    # 3. AND it occurs at least 400ms after the earlier occurrence.
+    # Otherwise, it was an isolated Whisper fragment/stutter and should be skipped!
+    filtered_spoken = []
+    seen_so_far: Dict[int, int] = {}  # c_idx -> previous end_ms
+
+    for idx_in_matched, (s_idx, c_idx) in enumerate(matched_spoken):
+        s_w = spoken_words[s_idx]
+        s_ms = int(round(s_w['start'] * 1000))
+        e_ms = int(round(s_w['end'] * 1000))
+        dur_ms = max(60, e_ms - s_ms)
+
+        if c_idx in seen_so_far:
+            prev_e_ms = seen_so_far[c_idx]
+            gap_from_prev = s_ms - prev_e_ms
+
+            # Must have non-overlapping positive gap
+            if gap_from_prev < 400:
+                continue
+
+            # Check next word in matched sequence
+            next_c_idx = matched_spoken[idx_in_matched + 1][1] if idx_in_matched + 1 < len(matched_spoken) else None
+            is_continuation = (next_c_idx == c_idx + 1)
+            is_substantial = (len(norm_c[c_idx]) >= 4 and dur_ms >= 700)
+
+            if not (is_continuation or is_substantial):
+                continue
+
+        seen_so_far[c_idx] = e_ms
+        filtered_spoken.append((s_idx, c_idx))
+
+    timeline_segments = []
+    seen_canonical = set()
+    word_intervals: Dict[int, List[Dict[str, Any]]] = {i: [] for i in range(K)}
+
+    for s_idx, c_idx in filtered_spoken:
+        s_w = spoken_words[s_idx]
+        s_ms = int(round(s_w['start'] * 1000))
+        e_ms = int(round(s_w['end'] * 1000))
+        if e_ms <= s_ms:
+            e_ms = s_ms + 100
+
+        is_rep = c_idx in seen_canonical
+        seen_canonical.add(c_idx)
+
+        seg = {
+            'word_index': c_idx + 1,
+            'start_ms': s_ms,
+            'end_ms': e_ms,
+            'is_repeat': is_rep
+        }
+        timeline_segments.append(seg)
+        word_intervals[c_idx].append({
+            'start_ms': s_ms,
+            'end_ms': e_ms,
+            'is_repeat': is_rep
+        })
+
+    # If any canonical word was not in timeline_segments at all (e.g. interpolated word),
+    # insert it from reconciled_words so playback remains smooth and gapless
+    unseen_canonical = set(range(K)) - seen_canonical
+    if unseen_canonical:
+        for c_idx in sorted(unseen_canonical):
+            w = reconciled_words[c_idx]
+            seg = {
+                'word_index': c_idx + 1,
+                'start_ms': w['start_ms'],
+                'end_ms': w['end_ms'],
+                'is_repeat': False
+            }
+            timeline_segments.append(seg)
+            word_intervals[c_idx].append({
+                'start_ms': w['start_ms'],
+                'end_ms': w['end_ms'],
+                'is_repeat': False
+            })
+        timeline_segments.sort(key=lambda s: s['start_ms'])
+
+    # Micro-gap bridging between consecutive segments:
+    # If gap is <= 350ms, stretch segment end_ms to meet next segment start_ms so highlights never flicker
+    for i in range(len(timeline_segments) - 1):
+        cur_s = timeline_segments[i]
+        nxt_s = timeline_segments[i + 1]
+        gap = nxt_s['start_ms'] - cur_s['end_ms']
+        if 0 < gap <= 350:
+            cur_s['end_ms'] = nxt_s['start_ms']
+
+    for i, w in enumerate(reconciled_words):
+        invs = word_intervals.get(i, [])
+        if not invs:
+            invs = [{'start_ms': w['start_ms'], 'end_ms': w['end_ms'], 'is_repeat': False}]
+        else:
+            # Guarantee canonical start_ms / end_ms correspond to the FIRST spoken interval
+            w['start_ms'] = invs[0]['start_ms']
+            w['end_ms'] = invs[0]['end_ms']
+        w['intervals'] = invs
+
+    return reconciled_words, timeline_segments
+
 def is_standalone_istiadha(text: str) -> bool:
     norm = normalize_arabic(text)
     has_refuge = any(w in norm for w in ["اعوذ", "اوز", "استعيذ", "نعوذ", "اعود", "اود"])
@@ -918,12 +1138,24 @@ def run_alignment_pipeline(
                 continue
             # Deduplicate any overlap across parts
             if all_transcribed_words:
-                last_w = all_transcribed_words[-1]
-                if w["start"] < last_w["end"] - 0.4:
-                    if fuzz.ratio(normalize_arabic(w["word"]), normalize_arabic(last_w["word"])) >= 70:
+                last_end = all_transcribed_words[-1]["end"]
+                if w["start"] < last_end:
+                    overlap_window = [rw for rw in all_transcribed_words[-12:] if rw["end"] >= w["start"] - 0.5]
+                    w_norm = normalize_arabic(w["word"])
+                    is_dup = False
+                    for rw in overlap_window:
+                        rw_norm = normalize_arabic(rw["word"])
+                        time_dist = abs(w["start"] - rw["start"])
+                        if time_dist < 1.4 and (w_norm == rw_norm or fuzz.ratio(w_norm, rw_norm) >= 70):
+                            is_dup = True
+                            break
+                        if w["start"] < rw["end"] - 0.2 and w["end"] <= rw["end"] + 0.2:
+                            is_dup = True
+                            break
+                    if is_dup:
                         continue
-                    if w["end"] <= last_w["end"]:
-                        continue
+                if w["start"] < all_transcribed_words[-1]["start"] - 0.1:
+                    continue
             all_transcribed_words.append(w)
 
     notify("transcribe_done", 45, f"Transcribed {len(all_transcribed_words)} spoken words across recording.")
@@ -971,13 +1203,15 @@ def run_alignment_pipeline(
     aligned_pairs = backtrack_alignment(dp, sim_matrix, gap_penalty=-0.5)
     logger.info(f"Global Alignment completed: {len(aligned_pairs)} matched word pairs.")
 
-    # Group matched words by Ayah number and word index
+    # Group matched words by Ayah number and word index, and record matched transcribed indices
     dp_ayah_word_map: Dict[int, Dict[int, Dict[str, Any]]] = {a["number_in_surah"]: {} for a in canonical_ayahs}
+    ayah_matched_t: Dict[int, List[int]] = {a["number_in_surah"]: [] for a in canonical_ayahs}
     for c_idx, t_idx in aligned_pairs:
         c_entry = canon_flat[c_idx]
         a_num = c_entry["ayah_number"]
         w_idx = c_entry["word_idx"]
         dp_ayah_word_map[a_num][w_idx] = all_transcribed_words[t_idx]
+        ayah_matched_t[a_num].append(t_idx)
 
     # Stage 4: Sacred Word Reconciliation & Natural Ayah Boundaries
     notify("alignment_start", 50, f"Reconciling exact word timestamps for {total_ayahs} Ayahs...")
@@ -994,8 +1228,58 @@ def run_alignment_pipeline(
             matches_dict=dp_ayah_word_map.get(a_num, {})
         )
 
+        # Extract transcribed slice for this Ayah to detect repeated words (waqf & ibtida')
+        prev_max_t = -1
+        for prev_idx in range(idx - 1, -1, -1):
+            prev_a_num = canonical_ayahs[prev_idx]["number_in_surah"]
+            if ayah_matched_t.get(prev_a_num):
+                prev_max_t = max(ayah_matched_t[prev_a_num])
+                break
+
+        next_min_t = len(all_transcribed_words)
+        for next_idx in range(idx + 1, len(canonical_ayahs)):
+            next_a_num = canonical_ayahs[next_idx]["number_in_surah"]
+            if ayah_matched_t.get(next_a_num):
+                next_min_t = min(ayah_matched_t[next_a_num])
+                break
+
+        t_list = ayah_matched_t.get(a_num, [])
+        if t_list:
+            min_t = min(t_list)
+            max_t = max(t_list)
+
+            canon_norms = set(normalize_arabic(w) for w in exp_words)
+            start_t = min_t
+            while start_t > prev_max_t + 1:
+                cand_norm = normalize_arabic(all_transcribed_words[start_t - 1]["word"])
+                if cand_norm and any(cand_norm == cn or fuzz.ratio(cand_norm, cn) >= 70 for cn in canon_norms):
+                    start_t -= 1
+                else:
+                    break
+
+            end_t = max_t
+            while end_t < next_min_t - 1:
+                cand_norm = normalize_arabic(all_transcribed_words[end_t + 1]["word"])
+                if cand_norm and any(cand_norm == cn or fuzz.ratio(cand_norm, cn) >= 70 for cn in canon_norms):
+                    end_t += 1
+                else:
+                    break
+
+            slice_transcribed = all_transcribed_words[start_t : end_t + 1]
+        else:
+            slice_transcribed = []
+
+        reconciled_words, timeline_segments = extract_ayah_repetitions_and_timeline(
+            canonical_words=exp_words,
+            reconciled_words=reconciled_words,
+            spoken_words=slice_transcribed
+        )
+
         a_start_ms = reconciled_words[0]["start_ms"] if reconciled_words else 0
         a_end_ms = reconciled_words[-1]["end_ms"] if reconciled_words else 0
+        if timeline_segments:
+            a_start_ms = min(a_start_ms, timeline_segments[0]["start_ms"])
+            a_end_ms = max(a_end_ms, timeline_segments[-1]["end_ms"])
 
         aligned_ayahs_output.append({
             "ayah_number": a_num,
@@ -1004,7 +1288,8 @@ def run_alignment_pipeline(
             "end_ms": a_end_ms,
             "duration_ms": max(100, a_end_ms - a_start_ms),
             "word_count": len(reconciled_words),
-            "words": reconciled_words
+            "words": reconciled_words,
+            "timeline_segments": timeline_segments
         })
 
         pct = 50 + int(((idx + 1) / max(1, total_ayahs)) * 48)
@@ -1213,6 +1498,15 @@ def run_multi_segment_pipeline(
                 for w in ayah["words"]:
                     w["start_ms"] += offset_ms
                     w["end_ms"] += offset_ms
+                    if w.get("intervals"):
+                        for inv in w["intervals"]:
+                            inv["start_ms"] += offset_ms
+                            inv["end_ms"] += offset_ms
+
+            if ayah.get("timeline_segments"):
+                for seg in ayah["timeline_segments"]:
+                    seg["start_ms"] += offset_ms
+                    seg["end_ms"] += offset_ms
 
             all_ayahs.append(ayah)
 

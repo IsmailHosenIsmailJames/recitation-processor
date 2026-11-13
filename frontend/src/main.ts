@@ -28,6 +28,7 @@ import { initTheme } from './services/theme.ts';
 declare global {
   interface Window {
     seekToMs: (ms: number) => void;
+    seekWord: (el: HTMLElement, defaultMs: number) => void;
     previewSlice: (startSec: number, endSec: number) => void;
     removeSplit: (index: number) => void;
     nudgeSplit: (index: number, deltaSec: number) => void;
@@ -349,6 +350,32 @@ document.addEventListener('DOMContentLoaded', async () => {
       karaokeAyahsContainer.querySelectorAll('.ayah-active').forEach(el => el.classList.remove('ayah-active'));
       activeMedia.play();
     }
+  };
+
+  window.seekWord = (el: HTMLElement, defaultMs: number) => {
+    const activeMedia: HTMLMediaElement = (state.isVideo && karaokeVideo && state.videoUrl) ? karaokeVideo : karaokeAudio;
+    if (!activeMedia) return;
+
+    const rawIntervals = el.getAttribute('data-intervals');
+    if (rawIntervals) {
+      try {
+        const intervals = JSON.parse(rawIntervals);
+        if (Array.isArray(intervals) && intervals.length > 1) {
+          const curMs = activeMedia.currentTime * 1000;
+          // If currently near or within the first occurrence, toggle to repeat interval
+          const inv0 = intervals[0];
+          const inv1 = intervals[1];
+          if (curMs >= inv0.start_ms - 300 && curMs < inv1.start_ms - 300) {
+            window.seekToMs(inv1.start_ms);
+            return;
+          } else {
+            window.seekToMs(inv0.start_ms);
+            return;
+          }
+        }
+      } catch (_) {}
+    }
+    window.seekToMs(defaultMs);
   };
 
   window.previewSlice = (startSec: number, endSec: number) => {

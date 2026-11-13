@@ -114,6 +114,13 @@ function renderAyahCardsHtml(ayahs: AyahTimestamp[], segId?: number): string {
 
     ayah.words.forEach((word) => {
       const wordId = segId !== undefined ? `word-${segId}-${ayah.ayah_number}-${word.word_index}` : `word-${ayah.ayah_number}-${word.word_index}`;
+      const repeatCount = word.intervals && word.intervals.length > 1 ? word.intervals.length : 1;
+      const repeatBadge = repeatCount > 1 ? ` (${repeatCount}x repeat)` : '';
+      const titleTooltip = `${formatTime(word.start_ms / 1000)} - ${formatTime(word.end_ms / 1000)}${repeatBadge}`;
+      const repeatHtml = repeatCount > 1
+        ? `<span class="repeat-pill inline-flex items-center text-[10px] font-sans font-bold text-amber-600 dark:text-amber-400 bg-amber-500/15 border border-amber-500/20 px-1 py-0.2 rounded ml-1 align-middle" title="${repeatCount}x in recitation (Click to jump)">↺${repeatCount}x</span>`
+        : '';
+      const intervalsAttr = word.intervals ? `data-intervals='${JSON.stringify(word.intervals)}'` : '';
       html += `
         <span class="quran-word inline-block px-1.5 py-0.5 rounded cursor-pointer transition-all duration-150 hover:bg-emerald-500/20 hover:text-emerald-300" 
               id="${wordId}"
@@ -121,9 +128,10 @@ function renderAyahCardsHtml(ayahs: AyahTimestamp[], segId?: number): string {
               data-word-index="${word.word_index}"
               data-start-ms="${word.start_ms}"
               data-end-ms="${word.end_ms}"
-              title="${formatTime(word.start_ms / 1000)} - ${formatTime(word.end_ms / 1000)}"
-              onclick="window.seekToMs(${word.start_ms})">
-          ${word.text_uthmani}
+              ${intervalsAttr}
+              title="${titleTooltip}"
+              onclick="window.seekWord ? window.seekWord(this, ${word.start_ms}) : window.seekToMs(${word.start_ms})">
+          ${word.text_uthmani}${repeatHtml}
         </span>
       `;
     });
@@ -212,6 +220,8 @@ export function setupKaraokeSync(
   let currentActiveAyahEl: HTMLElement | null = null;
   const root = containerEl || document;
 
+  let animFrameId: number | null = null;
+
   const onPlayBtnClick = () => {
     if (mediaEl.paused) {
       mediaEl.play();
@@ -220,16 +230,32 @@ export function setupKaraokeSync(
     }
   };
 
+  const startAnimLoop = () => {
+    if (animFrameId === null) {
+      animFrameId = requestAnimationFrame(tick);
+    }
+  };
+
+  const stopAnimLoop = () => {
+    if (animFrameId !== null) {
+      cancelAnimationFrame(animFrameId);
+      animFrameId = null;
+    }
+  };
+
   const onAudioPlay = () => {
     playBtn.textContent = '❚❚';
+    startAnimLoop();
   };
 
   const onAudioPause = () => {
     playBtn.textContent = '▶';
+    stopAnimLoop();
   };
 
   const onAudioEnded = () => {
     playBtn.textContent = '▶';
+    stopAnimLoop();
     root.querySelectorAll('.word-active').forEach((el) => el.classList.remove('word-active'));
     root.querySelectorAll('.ayah-active').forEach((el) => el.classList.remove('ayah-active'));
     currentActiveWordEl = null;
@@ -240,6 +266,7 @@ export function setupKaraokeSync(
     const target = e.target as HTMLInputElement;
     if (mediaEl.duration) {
       mediaEl.currentTime = (parseFloat(target.value) / 100) * mediaEl.duration;
+      onTimeUpdate();
     }
   };
 
@@ -281,17 +308,52 @@ export function setupKaraokeSync(
     });
     currentActiveAyahEl = activeAyahCard;
 
-    // 3. Locate active Word
+    // 3. Locate active Word (supports repeated words / ibtida' via timeline_segments & intervals)
     let activeWordEl: HTMLElement | null = null;
-    if (activeAyah && activeAyah.words && activeAyah.words.length > 0) {
-      for (const w of activeAyah.words) {
-        if (curMs >= w.start_ms && curMs <= w.end_ms) {
-          const wordId = activeAyah.segment_id !== undefined
-            ? `word-${activeAyah.segment_id}-${activeAyah.ayah_number}-${w.word_index}`
-            : `word-${activeAyah.ayah_number}-${w.word_index}`;
-          activeWordEl = document.getElementById(wordId);
-          break;
+    if (activeAyah) {
+      let activeWordIndex = -1;
+
+      // Method A: Check timeline_segments (exact chronological stream)
+      if (activeAyah.timeline_segments && activeAyah.timeline_segments.length > 0) {
+        let seg = activeAyah.timeline_segments.find(
+          (s) => curMs >= s.start_ms && curMs <= s.end_ms
+        );
+        // Micro-gap bridging (up to 650ms)
+        if (!seg) {
+          const prevSeg = activeAyah.timeline_segments
+            .filter((s) => s.end_ms <= curMs && curMs - s.end_ms <= 650)
+            .pop();
+          if (prevSeg) seg = prevSeg;
         }
+        if (seg) {
+          activeWordIndex = seg.word_index;
+        }
+      }
+
+      // Method B: Check word intervals if timeline_segments did not match
+      if (activeWordIndex === -1 && activeAyah.words && activeAyah.words.length > 0) {
+        for (const w of activeAyah.words) {
+          if (w.intervals && w.intervals.length > 0) {
+            const matchInv = w.intervals.find(
+              (inv) => curMs >= inv.start_ms && curMs <= inv.end_ms
+            );
+            if (matchInv) {
+              activeWordIndex = w.word_index;
+              break;
+            }
+          }
+          if (curMs >= w.start_ms && curMs <= w.end_ms) {
+            activeWordIndex = w.word_index;
+            break;
+          }
+        }
+      }
+
+      if (activeWordIndex !== -1) {
+        const wordId = activeAyah.segment_id !== undefined
+          ? `word-${activeAyah.segment_id}-${activeAyah.ayah_number}-${activeWordIndex}`
+          : `word-${activeAyah.ayah_number}-${activeWordIndex}`;
+        activeWordEl = document.getElementById(wordId);
       }
     } else if (preamble?.has_basmala && preamble?.basmala?.words) {
       for (const w of preamble.basmala.words) {
@@ -315,6 +377,15 @@ export function setupKaraokeSync(
     currentActiveWordEl = activeWordEl;
   };
 
+  const tick = () => {
+    onTimeUpdate();
+    if (!mediaEl.paused && !mediaEl.ended) {
+      animFrameId = requestAnimationFrame(tick);
+    } else {
+      animFrameId = null;
+    }
+  };
+
   playBtn.addEventListener('click', onPlayBtnClick);
   mediaEl.addEventListener('play', onAudioPlay);
   mediaEl.addEventListener('pause', onAudioPause);
@@ -323,6 +394,7 @@ export function setupKaraokeSync(
   seekSlider.addEventListener('input', onSeekInput);
 
   cleanupPreviousSync = () => {
+    stopAnimLoop();
     playBtn.removeEventListener('click', onPlayBtnClick);
     mediaEl.removeEventListener('play', onAudioPlay);
     mediaEl.removeEventListener('pause', onAudioPause);
