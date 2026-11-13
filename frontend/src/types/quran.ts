@@ -29,6 +29,7 @@ export interface PreambleSegment {
   start_ms: number;
   end_ms: number;
   duration_ms: number;
+  words?: WordTimestamp[];
 }
 
 export interface PreambleMeta {

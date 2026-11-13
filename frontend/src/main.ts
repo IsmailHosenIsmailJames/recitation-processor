@@ -686,6 +686,8 @@ document.addEventListener('DOMContentLoaded', async () => {
       state.hasBasmala = true;
     } else {
       basmalaSubtitle.textContent = 'Audio begins with Basmala before the Ayahs';
+      hasBasmalaCheckbox.checked = true;
+      state.hasBasmala = true;
     }
 
     updateAyahRangeBadge(false);
@@ -1797,7 +1799,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
       const activeAyahs = (result.all_ayahs && result.all_ayahs.length > 0) ? result.all_ayahs : (result.ayahs || []);
       renderKaraokeAyahs(karaokeAyahsContainer, activeAyahs, result.preamble || null, result.segments);
-      setupKaraokeSync(activeMedia, karaokePlayBtn, karaokeCurrentTime, karaokeSeekSlider, activeAyahs, karaokeAyahsContainer);
+      setupKaraokeSync(activeMedia, karaokePlayBtn, karaokeCurrentTime, karaokeSeekSlider, activeAyahs, karaokeAyahsContainer, result.preamble || null);
 
       saveStudioSession('step4');
     } catch (err: any) {

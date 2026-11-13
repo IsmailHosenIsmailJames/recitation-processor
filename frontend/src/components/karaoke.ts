@@ -48,13 +48,25 @@ function renderPreambleHtml(preamble: PreambleMeta | null): string {
 
   if (preamble.has_basmala && preamble.basmala) {
     const bas = preamble.basmala;
+    const wordsHtml = bas.words && bas.words.length > 0
+      ? bas.words.map((w) => `
+          <span class="inline-block px-1.5 py-0.5 rounded-lg cursor-pointer transition hover:bg-amber-500/20 text-amber-950 dark:text-amber-100 font-medium" 
+                id="preamble-word-basmala-${w.word_index}" 
+                data-start-ms="${w.start_ms}" 
+                data-end-ms="${w.end_ms}" 
+                onclick="window.seekToMs(${w.start_ms})">
+            ${w.text_uthmani}
+          </span>
+        `).join(' ')
+      : `<span class="text-amber-950 dark:text-amber-100 font-medium">${bas.text}</span>`;
+
     html += `
       <div class="flex items-center justify-between gap-4 py-1.5">
         <div class="font-sans text-xs text-amber-700 dark:text-amber-400/80 font-mono flex items-center gap-2" dir="ltr">
           <button class="px-2.5 py-1 rounded-lg bg-amber-500/15 dark:bg-amber-500/20 hover:bg-amber-500/25 dark:hover:bg-amber-500/30 text-amber-800 dark:text-amber-300 font-medium transition" onclick="window.seekToMs(${bas.start_ms})">▶ Play</button>
           <span>${formatTime(bas.start_ms / 1000)} – ${formatTime(bas.end_ms / 1000)}</span>
         </div>
-        <span class="text-amber-950 dark:text-amber-100 font-medium">${bas.text}</span>
+        <div class="flex items-center gap-1.5">${wordsHtml}</div>
       </div>
     `;
   }
@@ -187,7 +199,8 @@ export function setupKaraokeSync(
   currentTimeEl: HTMLElement,
   seekSlider: HTMLInputElement,
   ayahs: AyahTimestamp[],
-  containerEl?: HTMLElement | null
+  containerEl?: HTMLElement | null,
+  preamble?: PreambleMeta | null
 ): void {
   // If an active cleanup function exists from a previous alignment result, unbind everything cleanly
   if (cleanupPreviousSync) {
@@ -277,6 +290,13 @@ export function setupKaraokeSync(
             ? `word-${activeAyah.segment_id}-${activeAyah.ayah_number}-${w.word_index}`
             : `word-${activeAyah.ayah_number}-${w.word_index}`;
           activeWordEl = document.getElementById(wordId);
+          break;
+        }
+      }
+    } else if (preamble?.has_basmala && preamble?.basmala?.words) {
+      for (const w of preamble.basmala.words) {
+        if (curMs >= w.start_ms && curMs <= w.end_ms) {
+          activeWordEl = document.getElementById(`preamble-word-basmala-${w.word_index}`);
           break;
         }
       }

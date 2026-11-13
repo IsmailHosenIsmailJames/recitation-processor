@@ -581,6 +581,103 @@ def is_standalone_basmala(text: str) -> bool:
         return True
     return fuzz.ratio("بسم الله الرحمن الرحيم", norm) >= 70
 
+def align_basmala_preamble(
+    head_words: List[Any],
+    istiadha_end_ms: Optional[int] = None
+) -> Optional[Dict[str, Any]]:
+    """
+    Extracts acoustic word timestamps for the 4 canonical words of Bismillah:
+    ["بِسْمِ", "ٱللَّهِ", "ٱلرَّحْمَٰنِ", "ٱلرَّحِيمِ"].
+    Locates the spoken Basmala window in head_words, runs Needleman-Wunsch DP alignment,
+    and returns exact start_ms, end_ms, and word-level timestamps.
+    """
+    if not head_words:
+        return None
+
+    import re
+
+    def clean_token(text: str) -> str:
+        t = re.sub(r'[^\w\s\u0600-\u06FF]', '', text or '')
+        t = t.replace('\u0640', '')
+        t = re.sub(r'[إأآٱ]', 'ا', t)
+        t = t.replace('ى', 'ي').replace('ة', 'ه')
+        t = re.sub(r'(.)\1{2,}', r'\1', t)
+        return t.strip()
+
+    cleaned_words = [clean_token(getattr(w, 'word', str(w))) for w in head_words]
+
+    bas_start_idx = -1
+    bas_end_idx = -1
+
+    min_start_sec = (istiadha_end_ms / 1000.0) if istiadha_end_ms else 0.0
+
+    for i, w in enumerate(cleaned_words):
+        w_end = getattr(head_words[i], 'end', 0.0)
+        if w_end < min_start_sec:
+            continue
+        if fuzz.ratio(w, "الرحيم") >= 75 or w in ["الرحيم", "رحيم"]:
+            # Check preceding words for "بسم"
+            for j in range(i - 1, -1, -1):
+                w_start = getattr(head_words[j], 'start', 0.0)
+                if w_start < min_start_sec:
+                    break
+                if fuzz.ratio(cleaned_words[j], "بسم") >= 75 or cleaned_words[j] in ["بسم", "باسم"]:
+                    mid_text = " ".join(cleaned_words[j:i + 1])
+                    if any(k in mid_text for k in ["الله", "رحمن", "الرحمن"]):
+                        bas_start_idx = j
+                        bas_end_idx = i
+                        break
+            if bas_start_idx != -1:
+                break
+
+    canonical_basmala = ["بِسْمِ", "ٱللَّهِ", "ٱلرَّحْمَٰنِ", "ٱلرَّحِيمِ"]
+
+    if bas_start_idx != -1 and bas_end_idx >= bas_start_idx:
+        candidate_slice = head_words[bas_start_idx : bas_end_idx + 1]
+        whisper_words = []
+        for w in candidate_slice:
+            whisper_words.append({
+                "word": getattr(w, 'word', '').strip(),
+                "start": getattr(w, 'start', 0.0),
+                "end": getattr(w, 'end', 0.0)
+            })
+
+        n_c = len(canonical_basmala)
+        n_t = len(whisper_words)
+        sim_matrix = np.full((n_c, n_t), -1.0, dtype=np.float32)
+
+        for ci, c_w in enumerate(canonical_basmala):
+            norm_c = normalize_arabic(c_w)
+            for tj, t_w in enumerate(whisper_words):
+                norm_t = normalize_arabic(t_w["word"])
+                score = fuzz.ratio(norm_c, norm_t)
+                if score >= 70:
+                    sim_matrix[ci, tj] = 1.0 + (score - 70) / 30.0
+                elif score >= 50:
+                    sim_matrix[ci, tj] = (score - 50) / 50.0
+
+        dp = needleman_wunsch_dp(sim_matrix, gap_penalty=-0.5)
+        pairs = backtrack_alignment(dp, sim_matrix, gap_penalty=-0.5)
+
+        matches: Dict[int, Dict[str, Any]] = {}
+        for c_idx, t_idx in pairs:
+            matches[c_idx + 1] = whisper_words[t_idx]
+
+        reconciled_words = build_reconciled_ayah_words(canonical_basmala, matches)
+        if reconciled_words:
+            bas_start_ms = reconciled_words[0]["start_ms"]
+            bas_end_ms = reconciled_words[-1]["end_ms"]
+            return {
+                "text": "بِسْمِ ٱللَّهِ ٱلرَّحْمَٰنِ ٱلرَّحِيمِ",
+                "start_ms": bas_start_ms,
+                "end_ms": bas_end_ms,
+                "duration_ms": max(100, bas_end_ms - bas_start_ms),
+                "words": reconciled_words,
+                "head_end_sec": getattr(head_words[bas_end_idx], 'end', float(bas_end_ms) / 1000.0)
+            }
+
+    return None
+
 def run_alignment_pipeline(
     normalized_wav_path: str,
     surah_number: int,
@@ -685,28 +782,21 @@ def run_alignment_pipeline(
             # Basmala check (only as unnumbered preamble if surah_number > 1 or start_a > 1)
             is_basmala_preamble_context = (surah_number > 1 or start_a > 1)
             if expect_basmala and is_basmala_preamble_context:
-                bas_found = False
-                for i, w in enumerate(norm_head):
-                    if w in ["الرحيم", "رحيم"] and i >= 1:
-                        prefix = " ".join(norm_head[:i + 1])
-                        if any(k in prefix for k in ["بسم", "باسم"]) and any(k in prefix for k in ["رحمن", "الرحمن"]):
-                            bas_start = int(round(head_words[0].start * 1000)) if not preamble_meta["has_istiadha"] else preamble_meta["istiadha"]["end_ms"]
-                            bas_end = int(round(head_words[i].end * 1000))
-                            preamble_meta["has_basmala"] = True
-                            preamble_meta["basmala"] = {
-                                "text": "بِسْمِ ٱللَّهِ ٱلرَّحْمَٰنِ ٱلرَّحِيمِ",
-                                "start_ms": bas_start,
-                                "end_ms": bas_end,
-                                "duration_ms": max(100, bas_end - bas_start)
-                            }
-                            rec_offset_sec = max(rec_offset_sec, head_words[i].end)
-                            bas_found = True
-                            logger.info(f"Detected Basmala preamble from head words: [{bas_start}ms - {bas_end}ms]")
-                            break
-
-                # If not matched directly from words but expected: will anchor before first Ayah
-                if not bas_found and expect_basmala:
-                    logger.info("Basmala marked by user: will anchor before first Ayah start.")
+                ist_end_ms = preamble_meta["istiadha"]["end_ms"] if preamble_meta["has_istiadha"] else None
+                bas_result = align_basmala_preamble(head_words, istiadha_end_ms=ist_end_ms)
+                if bas_result:
+                    preamble_meta["has_basmala"] = True
+                    preamble_meta["basmala"] = {
+                        "text": bas_result["text"],
+                        "start_ms": bas_result["start_ms"],
+                        "end_ms": bas_result["end_ms"],
+                        "duration_ms": bas_result["duration_ms"],
+                        "words": bas_result["words"]
+                    }
+                    rec_offset_sec = max(rec_offset_sec, bas_result.get("head_end_sec", bas_result["end_ms"] / 1000.0))
+                    logger.info(f"Detected and aligned Basmala preamble: [{bas_result['start_ms']}ms - {bas_result['end_ms']}ms] with {len(bas_result['words'])} acoustic words")
+                else:
+                    logger.info("Basmala not detected directly in head words: will anchor before first Ayah start.")
         except Exception as e:
             logger.warning(f"Error inspecting preambles: {e}")
 
@@ -930,14 +1020,26 @@ def run_alignment_pipeline(
     if expect_basmala and (surah_number > 1 or start_a > 1) and not preamble_meta["has_basmala"]:
         if aligned_ayahs_output and aligned_ayahs_output[0]["start_ms"] > 1500:
             bas_end_ms = aligned_ayahs_output[0]["start_ms"]
+            bas_start_ms = preamble_meta["istiadha"]["end_ms"] if preamble_meta["has_istiadha"] else 0
+            dur_ms = max(100, bas_end_ms - bas_start_ms)
+            w1_end = bas_start_ms + int(dur_ms * 0.15)
+            w2_end = bas_start_ms + int(dur_ms * 0.40)
+            w3_end = bas_start_ms + int(dur_ms * 0.70)
+            w4_end = bas_end_ms
             preamble_meta["has_basmala"] = True
             preamble_meta["basmala"] = {
                 "text": "بِسْمِ ٱللَّهِ ٱلرَّحْمَٰنِ ٱلرَّحِيمِ",
-                "start_ms": preamble_meta["istiadha"]["end_ms"] if preamble_meta["has_istiadha"] else 0,
+                "start_ms": bas_start_ms,
                 "end_ms": bas_end_ms,
-                "duration_ms": bas_end_ms - (preamble_meta["istiadha"]["end_ms"] if preamble_meta["has_istiadha"] else 0)
+                "duration_ms": dur_ms,
+                "words": [
+                    {"word_index": 1, "text_uthmani": "بِسْمِ", "start_ms": bas_start_ms, "end_ms": w1_end, "matched": False},
+                    {"word_index": 2, "text_uthmani": "ٱللَّهِ", "start_ms": w1_end, "end_ms": w2_end, "matched": False},
+                    {"word_index": 3, "text_uthmani": "ٱلرَّحْمَٰنِ", "start_ms": w2_end, "end_ms": w3_end, "matched": False},
+                    {"word_index": 4, "text_uthmani": "ٱلرَّحِيمِ", "start_ms": w3_end, "end_ms": w4_end, "matched": False},
+                ]
             }
-            logger.info(f"Anchored Basmala preamble before Ayah {first_ayah_num}: [{preamble_meta['basmala']['start_ms']}ms - {bas_end_ms}ms]")
+            logger.info(f"Anchored Basmala preamble before Ayah {first_ayah_num}: [{bas_start_ms}ms - {bas_end_ms}ms] with 4 proportional word intervals")
 
     # Sort in Quranic sequence
     aligned_ayahs_output.sort(key=lambda x: x["ayah_number"])
@@ -1091,6 +1193,10 @@ def run_multi_segment_pipeline(
         if preamble.get("has_basmala") and preamble.get("basmala"):
             preamble["basmala"]["start_ms"] += offset_ms
             preamble["basmala"]["end_ms"] += offset_ms
+            if preamble["basmala"].get("words"):
+                for w in preamble["basmala"]["words"]:
+                    w["start_ms"] += offset_ms
+                    w["end_ms"] += offset_ms
 
         # Adjust ayah & word timestamps with global offset
         seg_ayahs = seg_result.get("ayahs") or []
