@@ -27,20 +27,30 @@ export function apiUrl(path?: string | null): string {
   return `${API_BASE}${cleanPath}`;
 }
 
+async function fetchWithTimeout(url: string, timeoutMs: number = 5000): Promise<Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export async function fetchHealth(): Promise<HealthResponse> {
-  const res = await fetch(apiUrl('/api/health'));
+  const res = await fetchWithTimeout(apiUrl('/api/health'), 3000);
   if (!res.ok) throw new Error('Health check failed');
   return res.json();
 }
 
 export async function fetchHardware(): Promise<HardwareInfo> {
-  const res = await fetch(apiUrl('/api/hardware'));
+  const res = await fetchWithTimeout(apiUrl('/api/hardware'), 5000);
   if (!res.ok) throw new Error('Hardware info failed');
   return res.json();
 }
 
 export async function fetchModels(): Promise<ModelsResponse> {
-  const res = await fetch(apiUrl('/api/models'));
+  const res = await fetchWithTimeout(apiUrl('/api/models'), 5000);
   if (!res.ok) throw new Error('Failed to fetch available models');
   return res.json();
 }
@@ -56,7 +66,7 @@ export async function updateHardwareConfig(threads: number): Promise<HardwareInf
 }
 
 export async function fetchSurahs(): Promise<SurahMeta[]> {
-  const res = await fetch(apiUrl('/api/surahs'));
+  const res = await fetchWithTimeout(apiUrl('/api/surahs'), 5000);
   if (!res.ok) throw new Error('Failed to load Surah catalog');
   const data = await res.json();
   return Array.isArray(data) ? data : (data.surahs || []);

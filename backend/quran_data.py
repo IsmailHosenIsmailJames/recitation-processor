@@ -7,7 +7,10 @@ from typing import Dict, List, Any, Optional
 
 logger = logging.getLogger(__name__)
 
-CACHE_DIR = os.path.join(os.path.dirname(os.path.dirname(__file__)), "data")
+BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+BUNDLED_CACHE_FILE = os.path.join(BASE_DIR, "data", "quran_uthmani_cache.json")
+DATA_ROOT = os.environ.get("RECITATION_DATA_DIR") or BASE_DIR
+CACHE_DIR = os.path.join(DATA_ROOT, "data")
 CACHE_FILE = os.path.join(CACHE_DIR, "quran_uthmani_cache.json")
 
 # Metadata for all 114 Surahs
@@ -191,12 +194,13 @@ def get_surah_list() -> List[Dict[str, Any]]:
     return SURAH_METADATA
 
 def _load_cache() -> Dict[str, Any]:
-    if os.path.exists(CACHE_FILE):
-        try:
-            with open(CACHE_FILE, "r", encoding="utf-8") as f:
-                return json.load(f)
-        except Exception as e:
-            logger.warning(f"Error reading cache file {CACHE_FILE}: {e}")
+    for path in (CACHE_FILE, BUNDLED_CACHE_FILE):
+        if os.path.exists(path):
+            try:
+                with open(path, "r", encoding="utf-8") as f:
+                    return json.load(f)
+            except Exception as e:
+                logger.warning(f"Error reading cache file {path}: {e}")
     return {}
 
 def _save_cache(cache_data: Dict[str, Any]):

@@ -167,9 +167,10 @@ def _load_tarteel_large_v3() -> UnifiedWhisperWrapper:
     """
     import stable_whisper
     project_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    ct2_large_path = os.path.join(project_root, "models", "tarteel_large_v3_ct2_float16")
+    models_root = os.environ.get("RECITATION_MODELS_DIR") or os.environ.get("RECITATION_DATA_DIR") or project_root
+    ct2_large_path = os.path.join(models_root, "models", "tarteel_large_v3_ct2_float16")
     if not os.path.exists(ct2_large_path):
-        ct2_large_path = os.path.join(project_root, "models", "tarteel_large_v3_ct2_int8")
+        ct2_large_path = os.path.join(models_root, "models", "tarteel_large_v3_ct2_int8")
 
     if os.path.exists(ct2_large_path):
         ct2_device = "cpu" if DEVICE == "mps" else DEVICE
@@ -189,7 +190,7 @@ def _load_tarteel_large_v3() -> UnifiedWhisperWrapper:
         except Exception as e:
             logger.warning(f"Failed loading CT2 large-v3 ({e}). Retrying with HuggingFace PyTorch pipeline...")
 
-    local_hf_dir = os.path.join(project_root, "models", "whisper_large_v3_tarteel")
+    local_hf_dir = os.path.join(models_root, "models", "whisper_large_v3_tarteel")
     if os.path.exists(local_hf_dir) and os.path.exists(os.path.join(local_hf_dir, "model.safetensors.index.json")):
         hf_model_id = local_hf_dir
         logger.info(f"Using local Hugging Face model directory: {hf_model_id}")
@@ -240,9 +241,10 @@ def _load_tarteel_base() -> UnifiedWhisperWrapper:
     import stable_whisper
 
     project_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    ct2_local_path = os.path.join(project_root, "models", "tarteel_base_ct2_int8")
+    models_root = os.environ.get("RECITATION_MODELS_DIR") or os.environ.get("RECITATION_DATA_DIR") or project_root
+    ct2_local_path = os.path.join(models_root, "models", "tarteel_base_ct2_int8")
     if not os.path.exists(ct2_local_path):
-        legacy_path = os.path.join(project_root, "models", "tarteel_whisper_ct2_int8")
+        legacy_path = os.path.join(models_root, "models", "tarteel_whisper_ct2_int8")
         if os.path.exists(legacy_path):
             ct2_local_path = legacy_path
 

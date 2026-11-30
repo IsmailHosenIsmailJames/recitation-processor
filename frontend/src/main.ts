@@ -4,8 +4,10 @@
  */
 
 import { SurahMeta, AlignmentResult } from './types/quran.ts';
+import { SURAH_CATALOG } from './data/surahs.ts';
 import { StudioState, HardwareInfo, ModelsResponse, SavedStudioSession } from './types/api.ts';
 import {
+  fetchHealth,
   fetchHardware,
   updateHardwareConfig,
   fetchModels,
@@ -649,19 +651,30 @@ document.addEventListener('DOMContentLoaded', async () => {
   // Initial load
   loadAndSyncHardware();
 
-  // Load Surahs & Initialize Combobox & Controls
-  try {
-    state.surahList = await fetchSurahs();
+  // Load Surahs & Initialize Combobox & Controls (with built-in 114-Surah fallback)
+  function populateSurahOptions(surahs: SurahMeta[]): void {
     let optionsHtml = '';
-    state.surahList.forEach((s: SurahMeta) => {
+    surahs.forEach((s: SurahMeta) => {
       optionsHtml += `<option value="${s.number}">${s.number}. ${s.name_en} — ${s.name_ar} (${s.ayah_count} Ayahs)</option>`;
     });
     surahSelect.innerHTML = optionsHtml;
-    selectSurah(1, false, 1, 7, false);
+  }
+
+  state.surahList = SURAH_CATALOG;
+  populateSurahOptions(state.surahList);
+  selectSurah(1, false, 1, 7, false);
+
+  let backendSynced = false;
+  try {
+    const remoteSurahs = await fetchSurahs();
+    if (remoteSurahs.length > 0) {
+      state.surahList = remoteSurahs;
+      populateSurahOptions(state.surahList);
+      selectSurah(state.surahNumber || 1, undefined, undefined, undefined, false);
+      backendSynced = true;
+    }
   } catch (err) {
-    console.error('Failed to fetch surahs:', err);
-    surahSelect.innerHTML = `<option value="1">1. Al-Faatiha — الفاتحة (7 Ayahs)</option>`;
-    selectSurah(1, false, 1, 7, false);
+    console.warn('Backend surahs not ready yet, using built-in Surah catalog:', err);
   }
 
   function selectSurah(surahNum: number, isPartial?: boolean, startAyah?: number, endAyah?: number, save = true): void {
@@ -1022,6 +1035,32 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   await loadModelsCatalog();
   await restoreSavedSession();
+
+  // If the backend was still booting when the desktop window opened, sync once it becomes ready
+  if (!backendSynced || !currentHardware || state.modelsCatalog.length === 0) {
+    (async () => {
+      for (let attempt = 0; attempt < 20; attempt++) {
+        await new Promise((r) => setTimeout(r, 1000));
+        try {
+          await fetchHealth();
+          await Promise.all([
+            loadAndSyncHardware(),
+            loadModelsCatalog(),
+            fetchSurahs().then((remoteSurahs) => {
+              if (remoteSurahs.length > 0) {
+                state.surahList = remoteSurahs;
+                populateSurahOptions(state.surahList);
+                selectSurah(state.surahNumber || 1, undefined, undefined, undefined, false);
+              }
+            })
+          ]);
+          break;
+        } catch {
+          // Backend still starting up
+        }
+      }
+    })();
+  }
 
   // Drag and drop audio file
   dropZone.addEventListener('click', () => audioFileInput.click());

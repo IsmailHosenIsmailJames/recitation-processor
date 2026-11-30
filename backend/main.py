@@ -47,8 +47,9 @@ app.add_middleware(
 )
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-UPLOADS_DIR = os.path.join(BASE_DIR, "uploads")
-OUTPUTS_DIR = os.path.join(BASE_DIR, "outputs")
+DATA_ROOT = os.environ.get("RECITATION_DATA_DIR") or BASE_DIR
+UPLOADS_DIR = os.path.join(DATA_ROOT, "uploads")
+OUTPUTS_DIR = os.path.join(DATA_ROOT, "outputs")
 FRONTEND_DIR = os.path.join(BASE_DIR, "frontend")
 
 os.makedirs(UPLOADS_DIR, exist_ok=True)
