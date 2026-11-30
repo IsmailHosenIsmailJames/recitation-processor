@@ -12,7 +12,14 @@
     "build:linux": "tauri build -b deb,rpm,appimage",
     "build:rpm": "tauri build -b rpm",
     "build:deb": "tauri build -b deb",
-    "build:appimage": "tauri build -b appimage"
+    "build:appimage": "tauri build -b appimage",
+    "build:mac": "tauri build -b app,dmg",
+    "build:mac:universal": "tauri build -b app,dmg --target universal-apple-darwin",
+    "build:dmg": "tauri build -b dmg",
+    "build:app": "tauri build -b app",
+    "build:win": "tauri build -b nsis,msi",
+    "build:nsis": "tauri build -b nsis",
+    "build:msi": "tauri build -b msi"
   },
   "devDependencies": {
     "@tauri-apps/cli": "^2.12.4"

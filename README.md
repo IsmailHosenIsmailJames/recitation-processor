@@ -95,6 +95,31 @@ npm run build:deb
 npm run build:appimage
 ```
 
+### macOS
+Run on macOS (requires Xcode Command Line Tools and Rust):
+```bash
+# Build .app and .dmg for the current Mac architecture
+npm run build:mac
+
+# Build Universal Binary (Apple Silicon + Intel)
+npm run build:mac:universal
+
+# Or individual formats:
+npm run build:dmg
+npm run build:app
+```
+
+### Windows
+Run on Windows (requires Visual Studio C++ Build Tools, WebView2, and Rust):
+```bash
+# Build both NSIS (.exe) and MSI (.msi) installers
+npm run build:win
+
+# Or individual formats:
+npm run build:nsis
+npm run build:msi
+```
+
 ---
 
 ## Output JSON Schema
