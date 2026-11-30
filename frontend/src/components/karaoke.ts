@@ -1,4 +1,11 @@
-import { AyahTimestamp, PreambleMeta, RecitationSegmentData } from '../types/quran.ts';
+import {
+  AyahTimestamp,
+  PreambleMeta,
+  PreambleSegment,
+  RecitationSegmentData,
+  TimelineSegment,
+  WordTimestamp
+} from '../types/quran.ts';
 
 export function toArabicNumerals(num: number): string {
   const arabicDigits = ['٠', '١', '٢', '٣', '٤', '٥', '٦', '٧', '٨', '٩'];
@@ -18,70 +25,117 @@ export function formatTime(seconds: number): string {
   return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}.${String(ms).padStart(3, '0').slice(0, 2)}`;
 }
 
-function renderPreambleHtml(preamble: PreambleMeta | null): string {
+function renderWordTokensHtml(
+  words: WordTimestamp[],
+  wordIdPrefix: string,
+  extraDataAttrs: string = ''
+): string {
+  return words
+    .map((word) => {
+      const wordId = `${wordIdPrefix}-${word.word_index}`;
+      const repeatCount = word.intervals && word.intervals.length > 1 ? word.intervals.length : 1;
+      const repeatBadge = repeatCount > 1 ? ` (${repeatCount}x repeat)` : '';
+      const titleTooltip = `${formatTime(word.start_ms / 1000)} - ${formatTime(word.end_ms / 1000)}${repeatBadge}`;
+      const repeatHtml = repeatCount > 1
+        ? `<span class="repeat-pill inline-flex items-center text-[10px] font-sans font-bold text-amber-600 dark:text-amber-400 bg-amber-500/15 border border-amber-500/20 px-1 py-0.2 rounded ml-1 align-middle" title="${repeatCount}x in recitation (Click to jump)">↺${repeatCount}x</span>`
+        : '';
+      const intervalsAttr = word.intervals ? `data-intervals='${JSON.stringify(word.intervals)}'` : '';
+      return `
+        <button type="button"
+                class="quran-word inline-block px-1.5 py-0.5 rounded cursor-pointer transition-all duration-150"
+                id="${wordId}"
+                data-word-index="${word.word_index}"
+                data-start-ms="${word.start_ms}"
+                data-end-ms="${word.end_ms}"
+                ${intervalsAttr}
+                ${extraDataAttrs}
+                title="${titleTooltip}"
+                onclick="window.seekWord ? window.seekWord(this, ${word.start_ms}) : window.seekToMs(${word.start_ms})">
+          ${word.text_uthmani}${repeatHtml}
+        </button>
+      `;
+    })
+    .join(' ');
+}
+
+function renderPreambleRowHtml(
+  segment: PreambleSegment,
+  kind: 'istiadha' | 'basmala',
+  segId?: number
+): string {
+  const rowId = segId !== undefined ? `preamble-row-${segId}-${kind}` : `preamble-row-${kind}`;
+  const wordIdPrefix = segId !== undefined ? `preamble-word-${segId}-${kind}` : `preamble-word-${kind}`;
+  const label = kind === 'istiadha' ? "Isti'adha" : 'Basmala';
+  const playLabel = kind === 'istiadha' ? "Play Isti'adha" : 'Play Basmala';
+  const extraAttrs = segId !== undefined
+    ? `data-preamble="${kind}" data-segment-id="${segId}"`
+    : `data-preamble="${kind}"`;
+
+  const wordsHtml = segment.words && segment.words.length > 0
+    ? renderWordTokensHtml(segment.words, wordIdPrefix, extraAttrs)
+    : `<span class="text-amber-950 dark:text-amber-100 font-medium">${segment.text}</span>`;
+
+  return `
+    <div id="${rowId}"
+         class="preamble-row space-y-2"
+         data-preamble="${kind}"
+         data-start-ms="${segment.start_ms}"
+         data-end-ms="${segment.end_ms}">
+      <div class="flex items-center justify-between gap-3 text-xs font-sans" dir="ltr">
+        <span class="px-2 py-0.5 rounded-md bg-amber-500/15 dark:bg-amber-500/20 text-amber-800 dark:text-amber-300 font-semibold border border-amber-500/20">
+          ${label}
+        </span>
+        <div class="flex items-center gap-3 font-mono text-amber-800/80 dark:text-amber-300/80">
+          <span>${formatTime(segment.start_ms / 1000)} – ${formatTime(segment.end_ms / 1000)}</span>
+          <button type="button"
+                  class="px-2.5 py-1 rounded-lg bg-amber-500/15 dark:bg-amber-500/20 hover:bg-amber-500/25 dark:hover:bg-amber-500/30 text-amber-800 dark:text-amber-300 font-sans font-medium transition cursor-pointer"
+                  aria-label="${playLabel}"
+                  onclick="window.seekToMs(${segment.start_ms})">▶ Play</button>
+        </div>
+      </div>
+      <div class="font-quran text-2xl sm:text-3xl leading-loose text-right text-slate-900 dark:text-slate-100 select-none py-1" dir="rtl" lang="ar">
+        ${wordsHtml}
+      </div>
+    </div>
+  `;
+}
+
+function renderPreambleHtml(preamble: PreambleMeta | null, segId?: number): string {
   if (!preamble || (!preamble.has_istiadha && !preamble.has_basmala)) return '';
 
-  let html = `
-    <div class="preamble-card bg-amber-50 dark:bg-amber-950/20 border border-amber-200 dark:border-amber-500/30 rounded-2xl p-5 mb-5 relative shadow-sm dark:shadow-lg">
-      <div class="flex items-center justify-between border-b border-amber-200 dark:border-amber-500/20 pb-2.5 mb-3 text-xs">
+  const cardId = segId !== undefined ? `preamble-card-${segId}` : 'preamble-card';
+  const rows: string[] = [];
+  if (preamble.has_istiadha && preamble.istiadha) {
+    rows.push(renderPreambleRowHtml(preamble.istiadha, 'istiadha', segId));
+  }
+  if (preamble.has_basmala && preamble.basmala) {
+    rows.push(renderPreambleRowHtml(preamble.basmala, 'basmala', segId));
+  }
+  if (rows.length === 0) return '';
+
+  return `
+    <div id="${cardId}" class="preamble-card bg-amber-50 dark:bg-amber-950/20 border border-amber-200 dark:border-amber-500/30 rounded-2xl p-5 sm:p-6 mb-5 relative shadow-sm dark:shadow-lg">
+      <div class="flex items-center justify-between border-b border-amber-200 dark:border-amber-500/20 pb-3 mb-3 text-xs">
         <span class="flex items-center gap-2 text-amber-700 dark:text-amber-400 font-semibold uppercase tracking-wider">
-          <span>🛡️</span>
+          <span aria-hidden="true">🛡️</span>
           <span>Recitation Preamble</span>
         </span>
         <span class="text-amber-600/70 dark:text-amber-400/60 font-mono text-xs">Separated from Quranic text</span>
       </div>
-      <div class="space-y-3 font-quran text-xl sm:text-2xl text-right text-amber-900 dark:text-amber-200/90" dir="rtl">
-  `;
-
-  if (preamble.has_istiadha && preamble.istiadha) {
-    const ist = preamble.istiadha;
-    html += `
-      <div class="flex items-center justify-between gap-4 py-1.5 border-b border-amber-200/60 dark:border-amber-500/10">
-        <div class="font-sans text-xs text-amber-700 dark:text-amber-400/80 font-mono flex items-center gap-2" dir="ltr">
-          <button class="px-2.5 py-1 rounded-lg bg-amber-500/15 dark:bg-amber-500/20 hover:bg-amber-500/25 dark:hover:bg-amber-500/30 text-amber-800 dark:text-amber-300 font-medium transition" onclick="window.seekToMs(${ist.start_ms})">▶ Play</button>
-          <span>${formatTime(ist.start_ms / 1000)} – ${formatTime(ist.end_ms / 1000)}</span>
-        </div>
-        <span class="text-amber-950 dark:text-amber-100 font-medium">${ist.text}</span>
-      </div>
-    `;
-  }
-
-  if (preamble.has_basmala && preamble.basmala) {
-    const bas = preamble.basmala;
-    const wordsHtml = bas.words && bas.words.length > 0
-      ? bas.words.map((w) => `
-          <span class="inline-block px-1.5 py-0.5 rounded-lg cursor-pointer transition hover:bg-amber-500/20 text-amber-950 dark:text-amber-100 font-medium" 
-                id="preamble-word-basmala-${w.word_index}" 
-                data-start-ms="${w.start_ms}" 
-                data-end-ms="${w.end_ms}" 
-                onclick="window.seekToMs(${w.start_ms})">
-            ${w.text_uthmani}
-          </span>
-        `).join(' ')
-      : `<span class="text-amber-950 dark:text-amber-100 font-medium">${bas.text}</span>`;
-
-    html += `
-      <div class="flex items-center justify-between gap-4 py-1.5">
-        <div class="font-sans text-xs text-amber-700 dark:text-amber-400/80 font-mono flex items-center gap-2" dir="ltr">
-          <button class="px-2.5 py-1 rounded-lg bg-amber-500/15 dark:bg-amber-500/20 hover:bg-amber-500/25 dark:hover:bg-amber-500/30 text-amber-800 dark:text-amber-300 font-medium transition" onclick="window.seekToMs(${bas.start_ms})">▶ Play</button>
-          <span>${formatTime(bas.start_ms / 1000)} – ${formatTime(bas.end_ms / 1000)}</span>
-        </div>
-        <div class="flex items-center gap-1.5">${wordsHtml}</div>
-      </div>
-    `;
-  }
-
-  html += `
+      <div class="space-y-3 divide-y divide-amber-200/60 dark:divide-amber-500/15">
+        ${rows.join('')}
       </div>
     </div>
   `;
-  return html;
 }
 
 function renderAyahCardsHtml(ayahs: AyahTimestamp[], segId?: number): string {
   let html = '';
   ayahs.forEach((ayah) => {
     const cardId = segId !== undefined ? `ayah-card-${segId}-${ayah.ayah_number}` : `ayah-card-${ayah.ayah_number}`;
+    const wordIdPrefix = segId !== undefined ? `word-${segId}-${ayah.ayah_number}` : `word-${ayah.ayah_number}`;
+    const wordsHtml = renderWordTokensHtml(ayah.words, wordIdPrefix, `data-ayah="${ayah.ayah_number}"`);
+
     html += `
       <div class="ayah-card bg-white dark:bg-slate-950/80 rounded-2xl p-6 relative group mb-4 border border-slate-200 dark:border-slate-800 shadow-sm"
            id="${cardId}" 
@@ -101,7 +155,9 @@ function renderAyahCardsHtml(ayahs: AyahTimestamp[], segId?: number): string {
           
           <div class="flex items-center gap-3 font-mono text-slate-500 dark:text-slate-400">
             <span>${formatTime(ayah.start_ms / 1000)} – ${formatTime(ayah.end_ms / 1000)}</span>
-            <button class="play-ayah-btn text-xs text-emerald-700 dark:text-emerald-400 hover:text-emerald-800 dark:hover:text-emerald-300 bg-emerald-50 dark:bg-emerald-500/10 hover:bg-emerald-100 dark:hover:bg-emerald-500/20 px-2.5 py-1 rounded-lg transition" 
+            <button type="button"
+                    class="play-ayah-btn text-xs text-emerald-700 dark:text-emerald-400 hover:text-emerald-800 dark:hover:text-emerald-300 bg-emerald-50 dark:bg-emerald-500/10 hover:bg-emerald-100 dark:hover:bg-emerald-500/20 px-2.5 py-1 rounded-lg transition cursor-pointer" 
+                    aria-label="Play Ayah ${ayah.ayah_number}"
                     onclick="window.seekToMs(${ayah.start_ms})">
               ▶ Play Ayah
             </button>
@@ -109,34 +165,8 @@ function renderAyahCardsHtml(ayahs: AyahTimestamp[], segId?: number): string {
         </div>
 
         <!-- Uthmani Text with Clickable Words -->
-        <div class="font-quran text-2xl sm:text-3xl leading-loose text-right text-slate-900 dark:text-slate-100 select-none py-2" dir="rtl">
-    `;
-
-    ayah.words.forEach((word) => {
-      const wordId = segId !== undefined ? `word-${segId}-${ayah.ayah_number}-${word.word_index}` : `word-${ayah.ayah_number}-${word.word_index}`;
-      const repeatCount = word.intervals && word.intervals.length > 1 ? word.intervals.length : 1;
-      const repeatBadge = repeatCount > 1 ? ` (${repeatCount}x repeat)` : '';
-      const titleTooltip = `${formatTime(word.start_ms / 1000)} - ${formatTime(word.end_ms / 1000)}${repeatBadge}`;
-      const repeatHtml = repeatCount > 1
-        ? `<span class="repeat-pill inline-flex items-center text-[10px] font-sans font-bold text-amber-600 dark:text-amber-400 bg-amber-500/15 border border-amber-500/20 px-1 py-0.2 rounded ml-1 align-middle" title="${repeatCount}x in recitation (Click to jump)">↺${repeatCount}x</span>`
-        : '';
-      const intervalsAttr = word.intervals ? `data-intervals='${JSON.stringify(word.intervals)}'` : '';
-      html += `
-        <span class="quran-word inline-block px-1.5 py-0.5 rounded cursor-pointer transition-all duration-150 hover:bg-emerald-500/20 hover:text-emerald-300" 
-              id="${wordId}"
-              data-ayah="${ayah.ayah_number}"
-              data-word-index="${word.word_index}"
-              data-start-ms="${word.start_ms}"
-              data-end-ms="${word.end_ms}"
-              ${intervalsAttr}
-              title="${titleTooltip}"
-              onclick="window.seekWord ? window.seekWord(this, ${word.start_ms}) : window.seekToMs(${word.start_ms})">
-          ${word.text_uthmani}${repeatHtml}
-        </span>
-      `;
-    });
-
-    html += `
+        <div class="font-quran text-2xl sm:text-3xl leading-loose text-right text-slate-900 dark:text-slate-100 select-none py-2" dir="rtl" lang="ar">
+          ${wordsHtml}
           <span class="ayah-end-symbol font-serif text-emerald-400/90 text-2xl mr-1 select-none">
             ۝${toArabicNumerals(ayah.ayah_number)}
           </span>
@@ -177,7 +207,8 @@ export function renderKaraokeAyahs(
               </div>
             </div>
             <div class="flex items-center gap-2">
-              <button class="px-3 py-1.5 rounded-xl text-xs font-mono font-medium bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30 transition flex items-center gap-1.5 cursor-pointer" 
+              <button type="button"
+                      class="px-3 py-1.5 rounded-xl text-xs font-mono font-medium bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30 transition flex items-center gap-1.5 cursor-pointer" 
                       onclick="window.seekToMs(${seg.start_ms})">
                 <span>▶ Play Segment</span>
                 <span class="text-[10px] text-slate-400">(${formatTime(seg.start_sec)} – ${formatTime(seg.end_sec)})</span>
@@ -185,7 +216,7 @@ export function renderKaraokeAyahs(
             </div>
           </div>
 
-          ${renderPreambleHtml(seg.preamble)}
+          ${renderPreambleHtml(seg.preamble, seg.segment_id)}
           ${renderAyahCardsHtml(seg.ayahs, seg.segment_id)}
         </div>
       `;
@@ -199,6 +230,89 @@ export function renderKaraokeAyahs(
   container.innerHTML = html;
 }
 
+interface PreambleSyncTarget {
+  cardId: string;
+  rowId: string;
+  wordIdPrefix: string;
+  segment: PreambleSegment;
+}
+
+function collectPreambleTargets(
+  preamble?: PreambleMeta | null,
+  segments?: RecitationSegmentData[] | null
+): PreambleSyncTarget[] {
+  const targets: PreambleSyncTarget[] = [];
+
+  const pushMeta = (meta: PreambleMeta | null | undefined, segId?: number) => {
+    if (!meta) return;
+    const cardId = segId !== undefined ? `preamble-card-${segId}` : 'preamble-card';
+    if (meta.has_istiadha && meta.istiadha) {
+      targets.push({
+        cardId,
+        rowId: segId !== undefined ? `preamble-row-${segId}-istiadha` : 'preamble-row-istiadha',
+        wordIdPrefix: segId !== undefined ? `preamble-word-${segId}-istiadha` : 'preamble-word-istiadha',
+        segment: meta.istiadha
+      });
+    }
+    if (meta.has_basmala && meta.basmala) {
+      targets.push({
+        cardId,
+        rowId: segId !== undefined ? `preamble-row-${segId}-basmala` : 'preamble-row-basmala',
+        wordIdPrefix: segId !== undefined ? `preamble-word-${segId}-basmala` : 'preamble-word-basmala',
+        segment: meta.basmala
+      });
+    }
+  };
+
+  if (segments && segments.length > 0) {
+    segments.forEach((seg) => pushMeta(seg.preamble, seg.segment_id));
+  } else {
+    pushMeta(preamble);
+  }
+
+  return targets;
+}
+
+function findActiveWordIndex(
+  item: { words?: WordTimestamp[]; timeline_segments?: TimelineSegment[] },
+  curMs: number
+): number {
+  let activeWordIndex = -1;
+
+  // Method A: Check timeline_segments (exact chronological stream + 650ms micro-gap bridging)
+  if (item.timeline_segments && item.timeline_segments.length > 0) {
+    let seg = item.timeline_segments.find((s) => curMs >= s.start_ms && curMs <= s.end_ms);
+    if (!seg) {
+      const prevSeg = item.timeline_segments
+        .filter((s) => s.end_ms <= curMs && curMs - s.end_ms <= 650)
+        .pop();
+      if (prevSeg) seg = prevSeg;
+    }
+    if (seg) {
+      activeWordIndex = seg.word_index;
+    }
+  }
+
+  // Method B: Fallback to word intervals or primary word span
+  if (activeWordIndex === -1 && item.words && item.words.length > 0) {
+    for (const w of item.words) {
+      if (w.intervals && w.intervals.length > 0) {
+        const matchInv = w.intervals.find((inv) => curMs >= inv.start_ms && curMs <= inv.end_ms);
+        if (matchInv) {
+          activeWordIndex = w.word_index;
+          break;
+        }
+      }
+      if (curMs >= w.start_ms && curMs <= w.end_ms) {
+        activeWordIndex = w.word_index;
+        break;
+      }
+    }
+  }
+
+  return activeWordIndex;
+}
+
 let cleanupPreviousSync: (() => void) | null = null;
 
 export function setupKaraokeSync(
@@ -208,7 +322,8 @@ export function setupKaraokeSync(
   seekSlider: HTMLInputElement,
   ayahs: AyahTimestamp[],
   containerEl?: HTMLElement | null,
-  preamble?: PreambleMeta | null
+  preamble?: PreambleMeta | null,
+  segments?: RecitationSegmentData[] | null
 ): void {
   // If an active cleanup function exists from a previous alignment result, unbind everything cleanly
   if (cleanupPreviousSync) {
@@ -217,10 +332,22 @@ export function setupKaraokeSync(
   }
 
   let currentActiveWordEl: HTMLElement | null = null;
-  let currentActiveAyahEl: HTMLElement | null = null;
+  let currentActiveCardEl: HTMLElement | null = null;
   const root = containerEl || document;
+  const preambleTargets = collectPreambleTargets(preamble, segments);
+  const prefersReducedMotion =
+    typeof window !== 'undefined' &&
+    typeof window.matchMedia === 'function' &&
+    window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
   let animFrameId: number | null = null;
+
+  const clearAllHighlights = () => {
+    root.querySelectorAll('.word-active').forEach((el) => el.classList.remove('word-active'));
+    root.querySelectorAll('.ayah-active').forEach((el) => el.classList.remove('ayah-active'));
+    root.querySelectorAll('.preamble-active').forEach((el) => el.classList.remove('preamble-active'));
+    root.querySelectorAll('.preamble-row-active').forEach((el) => el.classList.remove('preamble-row-active'));
+  };
 
   const onPlayBtnClick = () => {
     if (mediaEl.paused) {
@@ -256,10 +383,9 @@ export function setupKaraokeSync(
   const onAudioEnded = () => {
     playBtn.textContent = '▶';
     stopAnimLoop();
-    root.querySelectorAll('.word-active').forEach((el) => el.classList.remove('word-active'));
-    root.querySelectorAll('.ayah-active').forEach((el) => el.classList.remove('ayah-active'));
+    clearAllHighlights();
     currentActiveWordEl = null;
-    currentActiveAyahEl = null;
+    currentActiveCardEl = null;
   };
 
   const onSeekInput = (e: Event) => {
@@ -279,7 +405,7 @@ export function setupKaraokeSync(
       seekSlider.value = String((curSec / mediaEl.duration) * 100);
     }
 
-    // 1. Locate active Ayah
+    // 1. Locate active Ayah or active Preamble phrase
     let activeAyah: AyahTimestamp | null = null;
     for (const a of ayahs) {
       if (curMs >= a.start_ms && curMs <= a.end_ms) {
@@ -288,83 +414,73 @@ export function setupKaraokeSync(
       }
     }
 
-    // 2. Synchronize active Ayah card (guaranteeing strictly ONE active card)
+    let activePreamble: PreambleSyncTarget | null = null;
+    if (!activeAyah) {
+      for (const target of preambleTargets) {
+        if (curMs >= target.segment.start_ms && curMs <= target.segment.end_ms) {
+          activePreamble = target;
+          break;
+        }
+      }
+    }
+
+    // 2. Synchronize active Card / Row highlight (strictly ONE active card across container)
     let activeAyahCard: HTMLElement | null = null;
+    let activePreambleCard: HTMLElement | null = null;
+    let activePreambleRow: HTMLElement | null = null;
+
     if (activeAyah) {
       const cardId = activeAyah.segment_id !== undefined
         ? `ayah-card-${activeAyah.segment_id}-${activeAyah.ayah_number}`
         : `ayah-card-${activeAyah.ayah_number}`;
       activeAyahCard = document.getElementById(cardId);
-      if (activeAyahCard && activeAyahCard !== currentActiveAyahEl) {
+      if (activeAyahCard && activeAyahCard !== currentActiveCardEl) {
         activeAyahCard.classList.add('ayah-active');
-        activeAyahCard.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        activeAyahCard.scrollIntoView({ behavior: prefersReducedMotion ? 'auto' : 'smooth', block: 'nearest' });
+      }
+    } else if (activePreamble) {
+      activePreambleCard = document.getElementById(activePreamble.cardId);
+      activePreambleRow = document.getElementById(activePreamble.rowId);
+      if (activePreambleCard) {
+        activePreambleCard.classList.add('preamble-active');
+        if (activePreambleCard !== currentActiveCardEl) {
+          activePreambleCard.scrollIntoView({ behavior: prefersReducedMotion ? 'auto' : 'smooth', block: 'nearest' });
+        }
+      }
+      if (activePreambleRow) {
+        activePreambleRow.classList.add('preamble-row-active');
       }
     }
 
     root.querySelectorAll('.ayah-active').forEach((el) => {
-      if (el !== activeAyahCard) {
-        el.classList.remove('ayah-active');
-      }
+      if (el !== activeAyahCard) el.classList.remove('ayah-active');
     });
-    currentActiveAyahEl = activeAyahCard;
+    root.querySelectorAll('.preamble-active').forEach((el) => {
+      if (el !== activePreambleCard) el.classList.remove('preamble-active');
+    });
+    root.querySelectorAll('.preamble-row-active').forEach((el) => {
+      if (el !== activePreambleRow) el.classList.remove('preamble-row-active');
+    });
+    currentActiveCardEl = activeAyahCard || activePreambleCard;
 
-    // 3. Locate active Word (supports repeated words / ibtida' via timeline_segments & intervals)
+    // 3. Locate active Word (supports Ayahs, Isti'adha, Basmala, repetitions, and micro-gap bridging)
     let activeWordEl: HTMLElement | null = null;
     if (activeAyah) {
-      let activeWordIndex = -1;
-
-      // Method A: Check timeline_segments (exact chronological stream)
-      if (activeAyah.timeline_segments && activeAyah.timeline_segments.length > 0) {
-        let seg = activeAyah.timeline_segments.find(
-          (s) => curMs >= s.start_ms && curMs <= s.end_ms
-        );
-        // Micro-gap bridging (up to 650ms)
-        if (!seg) {
-          const prevSeg = activeAyah.timeline_segments
-            .filter((s) => s.end_ms <= curMs && curMs - s.end_ms <= 650)
-            .pop();
-          if (prevSeg) seg = prevSeg;
-        }
-        if (seg) {
-          activeWordIndex = seg.word_index;
-        }
-      }
-
-      // Method B: Check word intervals if timeline_segments did not match
-      if (activeWordIndex === -1 && activeAyah.words && activeAyah.words.length > 0) {
-        for (const w of activeAyah.words) {
-          if (w.intervals && w.intervals.length > 0) {
-            const matchInv = w.intervals.find(
-              (inv) => curMs >= inv.start_ms && curMs <= inv.end_ms
-            );
-            if (matchInv) {
-              activeWordIndex = w.word_index;
-              break;
-            }
-          }
-          if (curMs >= w.start_ms && curMs <= w.end_ms) {
-            activeWordIndex = w.word_index;
-            break;
-          }
-        }
-      }
-
+      const activeWordIndex = findActiveWordIndex(activeAyah, curMs);
       if (activeWordIndex !== -1) {
         const wordId = activeAyah.segment_id !== undefined
           ? `word-${activeAyah.segment_id}-${activeAyah.ayah_number}-${activeWordIndex}`
           : `word-${activeAyah.ayah_number}-${activeWordIndex}`;
         activeWordEl = document.getElementById(wordId);
       }
-    } else if (preamble?.has_basmala && preamble?.basmala?.words) {
-      for (const w of preamble.basmala.words) {
-        if (curMs >= w.start_ms && curMs <= w.end_ms) {
-          activeWordEl = document.getElementById(`preamble-word-basmala-${w.word_index}`);
-          break;
-        }
+    } else if (activePreamble) {
+      const activeWordIndex = findActiveWordIndex(activePreamble.segment, curMs);
+      if (activeWordIndex !== -1) {
+        activeWordEl = document.getElementById(`${activePreamble.wordIdPrefix}-${activeWordIndex}`);
       }
     }
 
-    // 4. Synchronize active Word highlight (guaranteeing strictly ONE active word across container)
+    // 4. Synchronize active Word highlight (strictly ONE active word across container)
     if (activeWordEl && activeWordEl !== currentActiveWordEl) {
       activeWordEl.classList.add('word-active');
     }
@@ -401,9 +517,8 @@ export function setupKaraokeSync(
     mediaEl.removeEventListener('ended', onAudioEnded);
     mediaEl.removeEventListener('timeupdate', onTimeUpdate);
     seekSlider.removeEventListener('input', onSeekInput);
-    root.querySelectorAll('.word-active').forEach((el) => el.classList.remove('word-active'));
-    root.querySelectorAll('.ayah-active').forEach((el) => el.classList.remove('ayah-active'));
+    clearAllHighlights();
     currentActiveWordEl = null;
-    currentActiveAyahEl = null;
+    currentActiveCardEl = null;
   };
 }

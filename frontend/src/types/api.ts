@@ -144,6 +144,7 @@ export interface StudioState {
   isVideo: boolean;
   videoUrl: string | null;
   splitPoints: number[];
+  activeSplitPreset?: 5 | 10 | 15 | 20 | 'auto' | null;
   salatSegments: RecitationSegmentConfig[];
   surahList: SurahMeta[];
   karaokeResult: AlignmentResult | null;
@@ -169,6 +170,8 @@ export interface SavedStudioSession {
   audioDurationSec: number;
   audioDurationFormatted: string;
   splitPoints: number[];
+  activeSplitPreset?: 5 | 10 | 15 | 20 | 'auto' | null;
+  recitationStartSec?: number | null;
   salatSegments: RecitationSegmentConfig[];
   currentStep: 'step1' | 'step3' | 'step4';
   karaokeResult: AlignmentResult | null;

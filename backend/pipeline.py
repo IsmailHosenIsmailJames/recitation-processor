@@ -414,6 +414,275 @@ def trim_trailing_silence_rms(
     trimmed_duration = (trim_frame * frame_len) / sr
     return min(float(len(audio_np) / sr), max(0.1, trimmed_duration))
 
+
+def _compute_rms_db_25ms(audio_np: np.ndarray, sr: int = 16000) -> np.ndarray:
+    """Computes a vectorized 25ms frame-level RMS dB envelope for audio_np."""
+    if audio_np is None or len(audio_np) == 0 or sr <= 0:
+        return np.array([], dtype=np.float32)
+    frame_len = max(1, int(round(sr * 0.025)))
+    usable = (len(audio_np) // frame_len) * frame_len
+    if usable == 0:
+        rms = float(np.sqrt(np.mean(audio_np * audio_np) + 1e-12))
+        return np.array([20.0 * np.log10(rms + 1e-9)], dtype=np.float32)
+    frames = audio_np[:usable].reshape(-1, frame_len)
+    rms = np.sqrt(np.mean(frames * frames, axis=1) + 1e-12)
+    return (20.0 * np.log10(rms + 1e-9)).astype(np.float32)
+
+
+def _local_pause_thresh_db(
+    rms_db: np.ndarray,
+    start_ms: int,
+    end_ms: int,
+    frame_ms: int = 25,
+    window_pad_ms: int = 8000,
+) -> float:
+    """Computes an adaptive local dB pause threshold around [start_ms, end_ms]."""
+    if len(rms_db) == 0:
+        return -32.0
+    i_s = max(0, (start_ms - window_pad_ms) // frame_ms)
+    i_e = min(len(rms_db), max(i_s + 1, (end_ms + window_pad_ms) // frame_ms))
+    win = rms_db[i_s:i_e]
+    p50 = float(np.percentile(win, 50))
+    p75 = float(np.percentile(win, 75))
+    return max(-50.0, min(p75 - 6.5, p50 - 5.0))
+
+
+def _interval_has_pause(
+    rms_db: np.ndarray,
+    gap_start_ms: int,
+    gap_end_ms: int,
+    pause_thresh_db: float,
+    min_pause_ms: int = 250,
+    frame_ms: int = 25,
+) -> bool:
+    """Returns True if [gap_start_ms, gap_end_ms] contains >= min_pause_ms below threshold."""
+    if len(rms_db) == 0 or gap_end_ms - gap_start_ms < min_pause_ms:
+        return False
+    i_s = max(0, gap_start_ms // frame_ms)
+    i_e = min(len(rms_db), gap_end_ms // frame_ms)
+    need_frames = max(2, min_pause_ms // frame_ms)
+    run = 0
+    for val in rms_db[i_s:i_e]:
+        if val <= pause_thresh_db:
+            run += 1
+            if run >= need_frames:
+                return True
+        else:
+            run = 0
+    return False
+
+
+def _find_quiet_cut_sec(
+    audio_np: np.ndarray,
+    sr: int,
+    win_start_sec: float,
+    win_end_sec: float,
+    fallback_sec: float,
+) -> float:
+    """Finds the quietest 100ms midpoint inside [win_start_sec, win_end_sec] for clean chunking."""
+    s_idx = max(0, int(round(win_start_sec * sr)))
+    e_idx = min(len(audio_np), int(round(win_end_sec * sr)))
+    step = max(1, int(round(0.1 * sr)))
+    if e_idx - s_idx < step * 4:
+        return fallback_sec
+    seg = audio_np[s_idx:e_idx]
+    usable = (len(seg) // step) * step
+    if usable < step:
+        return fallback_sec
+    frames = seg[:usable].reshape(-1, step)
+    energies = np.mean(frames * frames, axis=1)
+    # 3-frame smoothing so we land in real inter-word/inter-ayah pauses
+    if len(energies) >= 3:
+        smoothed = np.convolve(energies, np.ones(3, dtype=np.float32) / 3.0, mode="same")
+    else:
+        smoothed = energies
+    best_idx = int(np.argmin(smoothed))
+    cut_sec = win_start_sec + (best_idx + 0.5) * 0.1
+    return float(max(win_start_sec, min(win_end_sec, cut_sec)))
+
+
+def _sync_ayah_words_from_segments(ayah: Dict[str, Any]) -> None:
+    """Synchronizes word start/end/intervals and Ayah bounds from timeline_segments."""
+    segs = ayah.get("timeline_segments") or []
+    words = ayah.get("words") or []
+    if not segs or not words:
+        return
+    by_word_idx: Dict[int, List[Dict[str, Any]]] = {i + 1: [] for i in range(len(words))}
+    for seg in segs:
+        wi = seg["word_index"]
+        if wi in by_word_idx:
+            by_word_idx[wi].append({
+                "start_ms": seg["start_ms"],
+                "end_ms": seg["end_ms"],
+                "is_repeat": bool(seg.get("is_repeat", False)),
+            })
+    for idx, w in enumerate(words):
+        wi = idx + 1
+        invs = by_word_idx.get(wi)
+        if invs:
+            w["intervals"] = invs
+            w["start_ms"] = invs[0]["start_ms"]
+            w["end_ms"] = invs[0]["end_ms"]
+        elif not w.get("intervals"):
+            w["intervals"] = [{"start_ms": w["start_ms"], "end_ms": w["end_ms"], "is_repeat": False}]
+    ayah["start_ms"] = min(segs[0]["start_ms"], words[0]["start_ms"])
+    ayah["end_ms"] = max(segs[-1]["end_ms"], words[-1]["end_ms"])
+    ayah["duration_ms"] = max(100, ayah["end_ms"] - ayah["start_ms"])
+
+
+def _find_rms_pause_runs(
+    rms_db_25ms: np.ndarray,
+    start_ms: int,
+    end_ms: int,
+    thresh: float,
+    min_frames: int = 9,
+    frame_ms: int = 25,
+) -> List[Tuple[int, int]]:
+    """Returns contiguous (pause_start_ms, pause_end_ms) runs below thresh inside [start_ms, end_ms]."""
+    n_frames = len(rms_db_25ms)
+    si_s = max(0, start_ms // frame_ms)
+    si_e = min(n_frames, end_ms // frame_ms)
+    if si_e - si_s < min_frames:
+        return []
+    runs: List[Tuple[int, int]] = []
+    run_s: Optional[int] = None
+    for k in range(si_s, si_e):
+        if rms_db_25ms[k] <= thresh:
+            if run_s is None:
+                run_s = k
+        else:
+            if run_s is not None and (k - run_s) >= min_frames:
+                runs.append((run_s * frame_ms, k * frame_ms))
+            run_s = None
+    if run_s is not None and (si_e - run_s) >= min_frames:
+        runs.append((run_s * frame_ms, si_e * frame_ms))
+    return runs
+
+
+def _extend_preamble_madd_tail(
+    preamble_seg: Dict[str, Any],
+    rms_db_25ms: np.ndarray,
+    limit_ms: int,
+    frame_ms: int = 25,
+) -> None:
+    """
+    Extends a preamble's final word when sustained melodic Madd continues loudly
+    past Silero VAD's voice-end estimate until the genuine pre-Ayah pause.
+    """
+    if not preamble_seg or len(rms_db_25ms) < 8:
+        return
+    seg_end = int(preamble_seg["end_ms"])
+    if limit_ms - seg_end <= 350:
+        return
+    thresh = _local_pause_thresh_db(rms_db_25ms, int(preamble_seg["start_ms"]), limit_ms, frame_ms=frame_ms)
+    # Check if active speech continues immediately past seg_end (>= 2 of next 6 frames above threshold)
+    k0 = max(0, seg_end // frame_ms)
+    k1 = min(len(rms_db_25ms), k0 + 6)
+    if k1 - k0 < 3 or int(np.sum(rms_db_25ms[k0:k1] > thresh)) < 3:
+        return
+    runs = _find_rms_pause_runs(rms_db_25ms, seg_end, limit_ms, thresh, min_frames=9, frame_ms=frame_ms)
+    if not runs:
+        return
+    p_start_ms, p_end_ms = runs[0]
+    cushion = min(130, max(60, (p_end_ms - p_start_ms) // 3))
+    new_end = min(limit_ms, p_start_ms + cushion)
+    if new_end <= seg_end + 120:
+        return
+    words = preamble_seg.get("words") or []
+    t_segs = preamble_seg.get("timeline_segments") or []
+    if words:
+        words[-1]["end_ms"] = new_end
+        if words[-1].get("intervals"):
+            words[-1]["intervals"][-1]["end_ms"] = new_end
+    if t_segs:
+        t_segs[-1]["end_ms"] = max(t_segs[-1]["start_ms"] + 80, new_end)
+    preamble_seg["end_ms"] = new_end
+    preamble_seg["duration_ms"] = max(100, new_end - int(preamble_seg["start_ms"]))
+
+
+def _refine_ayah_boundaries_with_pauses(
+    aligned_ayahs_output: List[Dict[str, Any]],
+    audio_np: np.ndarray,
+    sr: int,
+    rms_db_25ms: Optional[np.ndarray] = None,
+) -> None:
+    """
+    Trims absorbed inter-ayah pauses at Ayah start/end boundaries using adaptive
+    local RMS energy while keeping continuous Wasl transitions intact.
+    """
+    if not aligned_ayahs_output:
+        return
+    if rms_db_25ms is None:
+        rms_db_25ms = _compute_rms_db_25ms(audio_np, sr)
+    n_frames = len(rms_db_25ms)
+    if n_frames < 8:
+        return
+
+    frame_ms = 25
+    total_ms = n_frames * frame_ms
+
+    for idx, ayah in enumerate(aligned_ayahs_output):
+        segs = ayah.get("timeline_segments") or []
+        words = ayah.get("words") or []
+        if not segs or not words:
+            continue
+
+        a_start = int(ayah["start_ms"])
+        a_end = int(ayah["end_ms"])
+        if a_end <= a_start + 150:
+            continue
+
+        thresh = _local_pause_thresh_db(rms_db_25ms, a_start, a_end, frame_ms=frame_ms)
+
+        # 1. Trim genuine leading silence (including brief leaked tail + pause >= 225ms) at start_ms
+        max_lead_trim_ms = min(3000, int((a_end - a_start) * 0.45))
+        lead_runs = _find_rms_pause_runs(
+            rms_db_25ms, a_start, a_start + max_lead_trim_ms, thresh, min_frames=9, frame_ms=frame_ms
+        )
+        if lead_runs and lead_runs[0][0] <= a_start + 550:
+            _, p_end_ms = lead_runs[0]
+            first_seg = segs[0]
+            cand_start = max(a_start, p_end_ms - 60)
+            max_allowed = min(first_seg["end_ms"] - 80, a_end - 150)
+            if cand_start <= max_allowed and cand_start > a_start + 120:
+                first_seg["start_ms"] = cand_start
+                _sync_ayah_words_from_segments(ayah)
+                a_start = int(ayah["start_ms"])
+                a_end = int(ayah["end_ms"])
+
+        # 2. Trim genuine end-of-ayah pause absorbed into trailing word / a_end (>= 225ms)
+        segs = ayah["timeline_segments"]
+        last_seg = segs[-1]
+        next_start_ms = (
+            int(aligned_ayahs_output[idx + 1]["start_ms"])
+            if idx + 1 < len(aligned_ayahs_output)
+            else total_ms
+        )
+        search_s_ms = max(a_start + 150, last_seg["start_ms"] + 150, a_end - 3500)
+        search_e_ms = min(total_ms, a_end + 400, next_start_ms + 250)
+        runs = _find_rms_pause_runs(rms_db_25ms, search_s_ms, search_e_ms, thresh, min_frames=9, frame_ms=frame_ms)
+        if runs:
+            # Pick the pause run that extends cleanly to/past this Ayah's end boundary
+            end_runs = [r for r in runs if r[1] >= a_end - 300]
+            if end_runs:
+                p_start_ms, p_end_ms = end_runs[-1]
+                cushion = min(130, max(60, (p_end_ms - p_start_ms) // 3))
+                new_end = min(a_end, p_start_ms + cushion)
+                if idx + 1 < len(aligned_ayahs_output):
+                    new_end = min(new_end, next_start_ms)
+                min_allowed = max(a_start + 150, last_seg["start_ms"] + 150)
+                if min_allowed <= new_end < a_end - 80:
+                    trimmed_segs: List[Dict[str, Any]] = []
+                    for s in segs:
+                        if s["start_ms"] >= new_end - 60:
+                            continue
+                        if s["end_ms"] > new_end:
+                            s["end_ms"] = max(s["start_ms"] + 80, new_end)
+                        trimmed_segs.append(s)
+                    if trimmed_segs:
+                        ayah["timeline_segments"] = trimmed_segs
+                        _sync_ayah_words_from_segments(ayah)
+
 def build_reconciled_ayah_words(
     canonical_words: List[str],
     matches_dict: Dict[int, Dict[str, Any]],
@@ -563,7 +832,10 @@ def reconcile_word_segments(
 def extract_ayah_repetitions_and_timeline(
     canonical_words: List[str],
     reconciled_words: List[Dict[str, Any]],
-    spoken_words: List[Dict[str, Any]]
+    spoken_words: List[Dict[str, Any]],
+    audio_np: Optional[np.ndarray] = None,
+    sr: int = 16000,
+    rms_db_25ms: Optional[np.ndarray] = None,
 ) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
     """
     Detects repeated words and retracing (Waqf & Ibtida') in spoken recitation.
@@ -571,6 +843,8 @@ def extract_ayah_repetitions_and_timeline(
     all playback intervals per canonical word, and constructs the chronological
     timeline_segments sequence.
     """
+    if rms_db_25ms is None and audio_np is not None:
+        rms_db_25ms = _compute_rms_db_25ms(audio_np, sr)
     norm_c = [normalize_arabic(w) for w in canonical_words]
     K = len(canonical_words)
     M = len(spoken_words)
@@ -680,22 +954,42 @@ def extract_ayah_repetitions_and_timeline(
 
     # Verify candidate repeats:
     # A repeated utterance of word c_idx is only valid if:
-    # 1. It is part of a multi-word sequence continuation (i.e. c_idx+1 follows it), OR
-    # 2. It is a substantial multisyllabic word (length >= 4 and duration >= 700ms),
-    # 3. AND it occurs at least 400ms after the earlier occurrence.
-    # Otherwise, it was an isolated Whisper fragment/stutter and should be skipped!
-    filtered_spoken = []
+    # 1. Consecutive same-word matches with continuous vocalization (no >= 250ms acoustic pause)
+    #    are merged into the active Madd interval rather than emitting a false repeat.
+    # 2. True repeats require a >= 400ms gap plus either multi-word continuation (c_idx + 1 follows)
+    #    or a substantial high-confidence multisyllabic utterance (len >= 4, dur >= 700ms, score >= 82).
+    filtered_spans: List[Tuple[int, int, int]] = []  # (start_ms, end_ms, c_idx)
     seen_so_far: Dict[int, int] = {}  # c_idx -> previous end_ms
+    ayah_thresh_db: Optional[float] = None
+    if rms_db_25ms is not None and len(rms_db_25ms) > 0 and spoken_words:
+        span_s_ms = int(round(spoken_words[0]['start'] * 1000))
+        span_e_ms = int(round(spoken_words[-1]['end'] * 1000))
+        ayah_thresh_db = _local_pause_thresh_db(rms_db_25ms, span_s_ms, span_e_ms)
 
     for idx_in_matched, (s_idx, c_idx) in enumerate(matched_spoken):
         s_w = spoken_words[s_idx]
         s_ms = int(round(s_w['start'] * 1000))
-        e_ms = int(round(s_w['end'] * 1000))
+        e_ms = max(s_ms + 100, int(round(s_w['end'] * 1000)))
         dur_ms = max(60, e_ms - s_ms)
 
         if c_idx in seen_so_far:
             prev_e_ms = seen_so_far[c_idx]
             gap_from_prev = s_ms - prev_e_ms
+
+            # Merge consecutive same-word tokens split by Whisper across sustained Madd/Ghunnah
+            if filtered_spans and filtered_spans[-1][2] == c_idx and gap_from_prev < 3000:
+                has_pause = (
+                    rms_db_25ms is not None
+                    and ayah_thresh_db is not None
+                    and gap_from_prev >= 250
+                    and _interval_has_pause(rms_db_25ms, prev_e_ms, s_ms, ayah_thresh_db, min_pause_ms=250)
+                )
+                if not has_pause:
+                    prev_s_ms, prev_span_e_ms, _ = filtered_spans[-1]
+                    merged_e_ms = max(prev_span_e_ms, e_ms)
+                    filtered_spans[-1] = (prev_s_ms, merged_e_ms, c_idx)
+                    seen_so_far[c_idx] = merged_e_ms
+                    continue
 
             # Must have non-overlapping positive gap
             if gap_from_prev < 400:
@@ -704,22 +998,23 @@ def extract_ayah_repetitions_and_timeline(
             # Check next word in matched sequence
             next_c_idx = matched_spoken[idx_in_matched + 1][1] if idx_in_matched + 1 < len(matched_spoken) else None
             is_continuation = (next_c_idx == c_idx + 1)
-            is_substantial = (len(norm_c[c_idx]) >= 4 and dur_ms >= 700)
+            is_substantial = (
+                len(norm_c[c_idx]) >= 4
+                and dur_ms >= 700
+                and match_score(s_idx, c_idx) >= 82.0
+            )
 
             if not (is_continuation or is_substantial):
                 continue
 
         seen_so_far[c_idx] = e_ms
-        filtered_spoken.append((s_idx, c_idx))
+        filtered_spans.append((s_ms, e_ms, c_idx))
 
     timeline_segments = []
     seen_canonical = set()
     word_intervals: Dict[int, List[Dict[str, Any]]] = {i: [] for i in range(K)}
 
-    for s_idx, c_idx in filtered_spoken:
-        s_w = spoken_words[s_idx]
-        s_ms = int(round(s_w['start'] * 1000))
-        e_ms = int(round(s_w['end'] * 1000))
+    for s_ms, e_ms, c_idx in filtered_spans:
         if e_ms <= s_ms:
             e_ms = s_ms + 100
 
@@ -801,102 +1096,535 @@ def is_standalone_basmala(text: str) -> bool:
         return True
     return fuzz.ratio("بسم الله الرحمن الرحيم", norm) >= 70
 
-def align_basmala_preamble(
-    head_words: List[Any],
-    istiadha_end_ms: Optional[int] = None
-) -> Optional[Dict[str, Any]]:
-    """
-    Extracts acoustic word timestamps for the 4 canonical words of Bismillah:
-    ["بِسْمِ", "ٱللَّهِ", "ٱلرَّحْمَٰنِ", "ٱلرَّحِيمِ"].
-    Locates the spoken Basmala window in head_words, runs Needleman-Wunsch DP alignment,
-    and returns exact start_ms, end_ms, and word-level timestamps.
-    """
-    if not head_words:
-        return None
+CANONICAL_ISTIADHA_WORDS = ["أَعُوذُ", "بِٱللَّهِ", "مِنَ", "ٱلشَّيْطَٰنِ", "ٱلرَّجِيمِ"]
+CANONICAL_ISTIADHA_TEXT = " ".join(CANONICAL_ISTIADHA_WORDS)
+CANONICAL_BASMALA_WORDS = ["بِسْمِ", "ٱللَّهِ", "ٱلرَّحْمَٰنِ", "ٱلرَّحِيمِ"]
+CANONICAL_BASMALA_TEXT = " ".join(CANONICAL_BASMALA_WORDS)
 
+
+def _clean_preamble_token(text: str) -> str:
     import re
+    t = normalize_arabic(text or '')
+    t = re.sub(r'[^\w\s\u0600-\u06FF]', '', t)
+    t = re.sub(r'(.)\1{2,}', r'\1', t)
+    return t.strip()
 
-    def clean_token(text: str) -> str:
-        t = re.sub(r'[^\w\s\u0600-\u06FF]', '', text or '')
-        t = t.replace('\u0640', '')
-        t = re.sub(r'[إأآٱ]', 'ا', t)
-        t = t.replace('ى', 'ي').replace('ة', 'ه')
-        t = re.sub(r'(.)\1{2,}', r'\1', t)
-        return t.strip()
 
-    cleaned_words = [clean_token(getattr(w, 'word', str(w))) for w in head_words]
-
-    bas_start_idx = -1
-    bas_end_idx = -1
-
-    min_start_sec = (istiadha_end_ms / 1000.0) if istiadha_end_ms else 0.0
-
-    for i, w in enumerate(cleaned_words):
-        w_end = getattr(head_words[i], 'end', 0.0)
-        if w_end < min_start_sec:
-            continue
-        if fuzz.ratio(w, "الرحيم") >= 75 or w in ["الرحيم", "رحيم"]:
-            # Check preceding words for "بسم"
-            for j in range(i - 1, -1, -1):
-                w_start = getattr(head_words[j], 'start', 0.0)
-                if w_start < min_start_sec:
-                    break
-                if fuzz.ratio(cleaned_words[j], "بسم") >= 75 or cleaned_words[j] in ["بسم", "باسم"]:
-                    mid_text = " ".join(cleaned_words[j:i + 1])
-                    if any(k in mid_text for k in ["الله", "رحمن", "الرحمن"]):
-                        bas_start_idx = j
-                        bas_end_idx = i
-                        break
-            if bas_start_idx != -1:
-                break
-
-    canonical_basmala = ["بِسْمِ", "ٱللَّهِ", "ٱلرَّحْمَٰنِ", "ٱلرَّحِيمِ"]
-
-    if bas_start_idx != -1 and bas_end_idx >= bas_start_idx:
-        candidate_slice = head_words[bas_start_idx : bas_end_idx + 1]
-        whisper_words = []
-        for w in candidate_slice:
-            whisper_words.append({
-                "word": getattr(w, 'word', '').strip(),
-                "start": getattr(w, 'start', 0.0),
-                "end": getattr(w, 'end', 0.0)
+def _words_to_whisper_dicts(words: List[Any]) -> List[Dict[str, Any]]:
+    out: List[Dict[str, Any]] = []
+    for w in words:
+        if isinstance(w, dict):
+            out.append({
+                "word": str(w.get("word", "")).strip(),
+                "start": float(w.get("start", 0.0)),
+                "end": float(w.get("end", 0.0)),
             })
+        else:
+            out.append({
+                "word": str(getattr(w, "word", "")).strip(),
+                "start": float(getattr(w, "start", 0.0)),
+                "end": float(getattr(w, "end", 0.0)),
+            })
+    return out
 
-        n_c = len(canonical_basmala)
-        n_t = len(whisper_words)
-        sim_matrix = np.full((n_c, n_t), -1.0, dtype=np.float32)
 
-        for ci, c_w in enumerate(canonical_basmala):
-            norm_c = normalize_arabic(c_w)
-            for tj, t_w in enumerate(whisper_words):
-                norm_t = normalize_arabic(t_w["word"])
+def _dp_align_canonical_words(
+    canonical_words: List[str],
+    whisper_words: List[Dict[str, Any]],
+    start_limit_ms: Optional[int] = None,
+    end_limit_ms: Optional[int] = None,
+) -> List[Dict[str, Any]]:
+    """Aligns Whisper word dicts onto canonical Uthmani words via Needleman-Wunsch DP."""
+    if not canonical_words or not whisper_words:
+        return []
+
+    n_c = len(canonical_words)
+    n_t = len(whisper_words)
+    sim_matrix = np.full((n_c, n_t), -1.0, dtype=np.float32)
+
+    for ci, c_w in enumerate(canonical_words):
+        norm_c = normalize_arabic(c_w)
+        for tj, t_w in enumerate(whisper_words):
+            norm_t = normalize_arabic(t_w["word"])
+            if norm_c == norm_t:
+                sim_matrix[ci, tj] = 2.0
+            else:
                 score = fuzz.ratio(norm_c, norm_t)
                 if score >= 70:
                     sim_matrix[ci, tj] = 1.0 + (score - 70) / 30.0
                 elif score >= 50:
                     sim_matrix[ci, tj] = (score - 50) / 50.0
 
-        dp = needleman_wunsch_dp(sim_matrix, gap_penalty=-0.5)
-        pairs = backtrack_alignment(dp, sim_matrix, gap_penalty=-0.5)
+    dp = needleman_wunsch_dp(sim_matrix, gap_penalty=-0.5)
+    pairs = backtrack_alignment(dp, sim_matrix, gap_penalty=-0.5)
 
-        matches: Dict[int, Dict[str, Any]] = {}
-        for c_idx, t_idx in pairs:
-            matches[c_idx + 1] = whisper_words[t_idx]
+    matches: Dict[int, Dict[str, Any]] = {}
+    for c_idx, t_idx in pairs:
+        matches[c_idx + 1] = whisper_words[t_idx]
 
-        reconciled_words = build_reconciled_ayah_words(canonical_basmala, matches)
-        if reconciled_words:
-            bas_start_ms = reconciled_words[0]["start_ms"]
-            bas_end_ms = reconciled_words[-1]["end_ms"]
-            return {
-                "text": "بِسْمِ ٱللَّهِ ٱلرَّحْمَٰنِ ٱلرَّحِيمِ",
-                "start_ms": bas_start_ms,
-                "end_ms": bas_end_ms,
-                "duration_ms": max(100, bas_end_ms - bas_start_ms),
-                "words": reconciled_words,
-                "head_end_sec": getattr(head_words[bas_end_idx], 'end', float(bas_end_ms) / 1000.0)
-            }
+    if not matches:
+        return []
+
+    return build_reconciled_ayah_words(
+        canonical_words,
+        matches,
+        ayah_start_limit=start_limit_ms,
+        ayah_end_limit=end_limit_ms,
+    )
+
+
+def _build_preamble_payload(
+    canonical_words: List[str],
+    canonical_text: str,
+    reconciled_words: List[Dict[str, Any]],
+    transcribed_words: Optional[List[Dict[str, Any]]] = None,
+) -> Dict[str, Any]:
+    """
+    Normalizes a reconciled preamble word list into the same Ayah-compatible schema
+    (`words`, `word_count`, `intervals`, `timeline_segments` with micro-gap bridging).
+    """
+    spoken_from_reconciled = [
+        {
+            "word": w["text_uthmani"],
+            "start": float(w["start_ms"]) / 1000.0,
+            "end": float(w["end_ms"]) / 1000.0,
+        }
+        for w in reconciled_words
+    ]
+
+    # Check if the raw transcription captured genuine repeated preamble words
+    final_words = None
+    timeline_segments = None
+    if transcribed_words and len(transcribed_words) > len(canonical_words):
+        rep_words, rep_timeline = extract_ayah_repetitions_and_timeline(
+            canonical_words=canonical_words,
+            reconciled_words=[dict(w) for w in reconciled_words],
+            spoken_words=transcribed_words,
+        )
+        if any(seg.get("is_repeat") for seg in rep_timeline):
+            final_words = rep_words
+            timeline_segments = rep_timeline
+
+    if final_words is None or timeline_segments is None:
+        final_words, timeline_segments = extract_ayah_repetitions_and_timeline(
+            canonical_words=canonical_words,
+            reconciled_words=[dict(w) for w in reconciled_words],
+            spoken_words=spoken_from_reconciled,
+        )
+
+    start_ms = final_words[0]["start_ms"] if final_words else 0
+    end_ms = final_words[-1]["end_ms"] if final_words else 0
+    if timeline_segments:
+        start_ms = min(start_ms, timeline_segments[0]["start_ms"])
+        end_ms = max(end_ms, timeline_segments[-1]["end_ms"])
+
+    return {
+        "text": canonical_text,
+        "start_ms": start_ms,
+        "end_ms": end_ms,
+        "duration_ms": max(100, end_ms - start_ms),
+        "word_count": len(final_words),
+        "words": final_words,
+        "timeline_segments": timeline_segments,
+        "head_end_sec": float(end_ms) / 1000.0,
+    }
+
+
+def _forced_align_preamble_window(
+    canonical_words: List[str],
+    canonical_text: str,
+    audio_np: Optional[np.ndarray],
+    sr: int,
+    win_start_sec: float,
+    win_end_sec: float,
+    whisper_model: Optional[Any] = None,
+    fallback_whisper_words: Optional[List[Dict[str, Any]]] = None,
+) -> Optional[Dict[str, Any]]:
+    """
+    Runs forced alignment (stable_whisper.align) on an isolated preamble speech window,
+    falling back to Needleman-Wunsch DP on transcribed words when needed.
+    """
+    reconciled_words: List[Dict[str, Any]] = []
+
+    if (
+        whisper_model is not None
+        and audio_np is not None
+        and win_end_sec > win_start_sec + 0.25
+    ):
+        s_idx = max(0, int(round(win_start_sec * sr)))
+        e_idx = min(len(audio_np), int(round(win_end_sec * sr)))
+        audio_slice = audio_np[s_idx:e_idx]
+        if len(audio_slice) > int(0.25 * sr):
+            try:
+                align_res = whisper_model.align(audio_slice, canonical_text, language="ar")
+                aligned_words: List[Dict[str, Any]] = []
+                for seg in getattr(align_res, "segments", []) or []:
+                    for w in getattr(seg, "words", []) or []:
+                        w_text = str(getattr(w, "word", "")).strip()
+                        if not w_text:
+                            continue
+                        w_start = max(win_start_sec, float(getattr(w, "start", 0.0)) + win_start_sec)
+                        w_end = min(win_end_sec, float(getattr(w, "end", 0.0)) + win_start_sec)
+                        if w_end > w_start:
+                            aligned_words.append({
+                                "word": w_text,
+                                "start": w_start,
+                                "end": w_end,
+                            })
+                if aligned_words:
+                    reconciled_words = _dp_align_canonical_words(
+                        canonical_words,
+                        aligned_words,
+                        start_limit_ms=int(round(win_start_sec * 1000)),
+                        end_limit_ms=int(round(win_end_sec * 1000)),
+                    )
+            except Exception as e:
+                logger.warning(f"Forced align fallback for preamble '{canonical_text}': {e}")
+
+    if not reconciled_words and fallback_whisper_words:
+        reconciled_words = _dp_align_canonical_words(
+            canonical_words,
+            fallback_whisper_words,
+            start_limit_ms=int(round(win_start_sec * 1000)),
+            end_limit_ms=int(round(win_end_sec * 1000)),
+        )
+
+    if not reconciled_words:
+        return None
+
+    return _build_preamble_payload(
+        canonical_words=canonical_words,
+        canonical_text=canonical_text,
+        reconciled_words=reconciled_words,
+        transcribed_words=fallback_whisper_words,
+    )
+
+
+def _find_istiadha_span(head_words: List[Dict[str, Any]]) -> Optional[Tuple[int, int]]:
+    """Finds (start_idx, end_idx) of Isti'adha in normalized head_words, if present."""
+    if not head_words:
+        return None
+
+    cleaned = [_clean_preamble_token(w["word"]) for w in head_words]
+    refuge_tokens = {"اعوذ", "اوز", "استعيذ", "نعوذ", "اعود", "اود"}
+
+    for j, tok in enumerate(cleaned):
+        is_start = tok in refuge_tokens or fuzz.ratio(tok, "اعوذ") >= 72
+        if not is_start and tok in {"بالله", "بلله"}:
+            # Allow missing first word if followed shortly by الشيطان الرجيم
+            is_start = True
+        if not is_start:
+            continue
+
+        # Search forward within a reasonable window (stopping before Basmala's 'بسم')
+        max_i = min(len(cleaned) - 1, j + 10)
+        best_end = -1
+        for i in range(j + 1, max_i + 1):
+            if i > j + 1 and (cleaned[i] in {"بسم", "باسم"} or fuzz.ratio(cleaned[i], "بسم") >= 80):
+                break
+            if (
+                cleaned[i] in {"الرجيم", "رجيم", "الرجم"}
+                or ("ج" in cleaned[i] and fuzz.ratio(cleaned[i], "الرجيم") >= 70)
+            ):
+                best_end = i
+                break
+            if cleaned[i] in {"الشيطان", "شيطان", "شيطن"} or fuzz.ratio(cleaned[i], "الشيطان") >= 75:
+                best_end = i
+
+        if best_end != -1:
+            span_text = " ".join(w["word"] for w in head_words[j : best_end + 1])
+            if is_standalone_istiadha(span_text):
+                return (j, best_end)
 
     return None
+
+
+def _find_basmala_span(
+    head_words: List[Dict[str, Any]],
+    min_idx: int = 0,
+    istiadha_end_ms: Optional[int] = None,
+) -> Optional[Tuple[int, int]]:
+    """Finds (start_idx, end_idx) of Basmala in normalized head_words, if present."""
+    if not head_words:
+        return None
+
+    cleaned = [_clean_preamble_token(w["word"]) for w in head_words]
+    min_start_sec = max(0.0, (istiadha_end_ms / 1000.0) - 0.15) if istiadha_end_ms else 0.0
+
+    for i in range(min_idx, len(cleaned)):
+        w_end = head_words[i]["end"]
+        if w_end < min_start_sec:
+            continue
+        is_rahim = (
+            cleaned[i] in {"الرحيم", "رحيم"}
+            or ("ي" in cleaned[i] and "رحمن" not in cleaned[i] and fuzz.ratio(cleaned[i], "الرحيم") >= 75)
+        )
+        if is_rahim:
+            for j in range(i - 1, min_idx - 1, -1):
+                w_start = head_words[j]["start"]
+                if w_start < min_start_sec:
+                    break
+                if fuzz.ratio(cleaned[j], "بسم") >= 75 or cleaned[j] in {"بسم", "باسم"}:
+                    mid_text = " ".join(cleaned[j : i + 1])
+                    if any(k in mid_text for k in ["الله", "رحمن", "الرحمن"]):
+                        return (j, i)
+
+    return None
+
+
+def _align_preamble_from_span(
+    head_words: List[Dict[str, Any]],
+    span: Tuple[int, int],
+    canonical_words: List[str],
+    canonical_text: str,
+    floor_sec: float = 0.0,
+    audio_np: Optional[np.ndarray] = None,
+    sr: int = 16000,
+    whisper_model: Optional[Any] = None,
+) -> Optional[Dict[str, Any]]:
+    """Refines a detected preamble span using forced alignment + DP word reconciliation."""
+    start_idx, end_idx = span
+    whisper_words = head_words[start_idx : end_idx + 1]
+    if not whisper_words:
+        return None
+
+    win_start = max(floor_sec, whisper_words[0]["start"] - 0.15)
+    win_end = whisper_words[-1]["end"] + 0.15
+    if end_idx + 1 < len(head_words):
+        next_start = head_words[end_idx + 1]["start"]
+        if next_start > whisper_words[-1]["start"]:
+            win_end = min(win_end, max(whisper_words[-1]["end"], next_start))
+    if audio_np is not None:
+        win_end = min(float(len(audio_np)) / float(sr), win_end)
+
+    return _forced_align_preamble_window(
+        canonical_words=canonical_words,
+        canonical_text=canonical_text,
+        audio_np=audio_np,
+        sr=sr,
+        win_start_sec=win_start,
+        win_end_sec=win_end,
+        whisper_model=whisper_model,
+        fallback_whisper_words=whisper_words,
+    )
+
+
+def align_istiadha_preamble(
+    head_words: List[Any],
+    audio_np: Optional[np.ndarray] = None,
+    sr: int = 16000,
+    whisper_model: Optional[Any] = None,
+) -> Optional[Dict[str, Any]]:
+    """Extracts acoustic word timestamps for Isti'adha."""
+    normalized_words = _words_to_whisper_dicts(head_words)
+    span = _find_istiadha_span(normalized_words)
+    if not span:
+        return None
+    return _align_preamble_from_span(
+        head_words=normalized_words,
+        span=span,
+        canonical_words=CANONICAL_ISTIADHA_WORDS,
+        canonical_text=CANONICAL_ISTIADHA_TEXT,
+        floor_sec=0.0,
+        audio_np=audio_np,
+        sr=sr,
+        whisper_model=whisper_model,
+    )
+
+
+def align_basmala_preamble(
+    head_words: List[Any],
+    istiadha_end_ms: Optional[int] = None,
+    audio_np: Optional[np.ndarray] = None,
+    sr: int = 16000,
+    whisper_model: Optional[Any] = None,
+    min_idx: int = 0,
+) -> Optional[Dict[str, Any]]:
+    """
+    Extracts acoustic word timestamps for the 4 canonical words of Bismillah:
+    ["بِسْمِ", "ٱللَّهِ", "ٱلرَّحْمَٰنِ", "ٱلرَّحِيمِ"].
+    Locates the spoken Basmala window in head_words, runs forced alignment + DP reconciliation,
+    and returns exact start_ms, end_ms, word-level timestamps, and timeline_segments.
+    """
+    normalized_words = _words_to_whisper_dicts(head_words)
+    span = _find_basmala_span(normalized_words, min_idx=min_idx, istiadha_end_ms=istiadha_end_ms)
+    if not span:
+        return None
+    ist_floor = (float(istiadha_end_ms) / 1000.0) if istiadha_end_ms else 0.0
+    return _align_preamble_from_span(
+        head_words=normalized_words,
+        span=span,
+        canonical_words=CANONICAL_BASMALA_WORDS,
+        canonical_text=CANONICAL_BASMALA_TEXT,
+        floor_sec=ist_floor,
+        audio_np=audio_np,
+        sr=sr,
+        whisper_model=whisper_model,
+    )
+
+
+def _transcribe_opening_vad_words(
+    head_audio: np.ndarray,
+    sr: int,
+    whisper_model: Any,
+    max_vad_chunks: int = 6,
+) -> List[Dict[str, Any]]:
+    """
+    Uses Silero VAD to split opening audio into breath/phrase segments before Whisper transcription.
+    Isolating each opening phrase prevents Tarteel Whisper from skipping Basmala/Isti'adha
+    when Surah ayahs immediately follow.
+    """
+    head_dur = float(len(head_audio)) / float(sr)
+    speech_windows: List[Tuple[float, float]] = []
+
+    try:
+        vad_model, vad_utils = get_vad_model()
+        get_speech_ts = vad_utils["get_speech_timestamps"]
+        vad_segs = get_speech_ts(
+            torch.from_numpy(np.ascontiguousarray(head_audio)),
+            vad_model,
+            sampling_rate=sr,
+            return_seconds=True,
+        )
+        for seg in vad_segs[:max_vad_chunks]:
+            c_start = max(0.0, float(seg["start"]) - 0.12)
+            c_end = min(head_dur, float(seg["end"]) + 0.12)
+            if c_end - c_start >= 0.25:
+                speech_windows.append((c_start, c_end))
+    except Exception as e:
+        logger.warning(f"VAD opening split failed, falling back to full head scan: {e}")
+
+    if not speech_windows:
+        speech_windows = [(0.0, head_dur)]
+
+    collected: List[Dict[str, Any]] = []
+    for c_start, c_end in speech_windows:
+        s_idx = int(round(c_start * sr))
+        e_idx = int(round(c_end * sr))
+        chunk_audio = head_audio[s_idx:e_idx]
+        segs, _ = whisper_model.transcribe_original(
+            chunk_audio,
+            language="ar",
+            word_timestamps=True,
+            condition_on_previous_text=False,
+        )
+        for s in segs:
+            for w in getattr(s, "words", []) or []:
+                g_start = round(float(w.start) + c_start, 3)
+                g_end = round(float(w.end) + c_start, 3)
+                w_text = str(getattr(w, "word", "")).strip()
+                if not w_text:
+                    continue
+                if collected and g_start < collected[-1]["end"] - 0.08:
+                    # Skip duplicate boundary token from adjacent padded VAD slice
+                    prev_norm = normalize_arabic(collected[-1]["word"])
+                    cur_norm = normalize_arabic(w_text)
+                    if prev_norm == cur_norm or fuzz.ratio(prev_norm, cur_norm) >= 75:
+                        continue
+                collected.append({"word": w_text, "start": g_start, "end": g_end})
+
+    return collected
+
+
+def _trim_window_with_vad(
+    audio_slice: np.ndarray,
+    sr: int,
+    base_offset_sec: float,
+) -> Tuple[float, float]:
+    """Finds tight speech bounds [start_sec, end_sec] inside a pre-Ayah audio window via Silero VAD."""
+    dur = float(len(audio_slice)) / float(sr)
+    try:
+        vad_model, vad_utils = get_vad_model()
+        get_speech_ts = vad_utils["get_speech_timestamps"]
+        vad_segs = get_speech_ts(
+            torch.from_numpy(np.ascontiguousarray(audio_slice)),
+            vad_model,
+            sampling_rate=sr,
+            return_seconds=True,
+        )
+        if vad_segs:
+            s_t = max(0.0, float(vad_segs[0]["start"]) - 0.1)
+            e_t = min(dur, float(vad_segs[-1]["end"]) + 0.1)
+            # Extend trailing end using adaptive RMS so sustained melodic Madd isn't clipped early
+            slice_rms_25 = _compute_rms_db_25ms(audio_slice, sr)
+            if len(slice_rms_25) > 4:
+                thresh = _local_pause_thresh_db(slice_rms_25, 0, int(dur * 1000))
+                last_active = None
+                for k in range(len(slice_rms_25) - 1, -1, -1):
+                    if slice_rms_25[k] > thresh:
+                        last_active = k
+                        break
+                if last_active is not None:
+                    rms_end_t = min(dur, (last_active + 1) * 0.025 + 0.12)
+                    e_t = max(e_t, rms_end_t)
+            if e_t > s_t + 0.3:
+                return base_offset_sec + s_t, base_offset_sec + e_t
+    except Exception as e:
+        logger.warning(f"VAD trim inside preamble window failed: {e}")
+    return base_offset_sec, base_offset_sec + dur
+
+
+def _build_proportional_preamble(
+    canonical_words: List[str],
+    canonical_text: str,
+    start_ms: int,
+    end_ms: int,
+) -> Dict[str, Any]:
+    """Proportional fallback when acoustic alignment is unavailable."""
+    dur_ms = max(100, end_ms - start_ms)
+    weights = [max(1, len(normalize_arabic(w))) for w in canonical_words]
+    total_w = float(sum(weights))
+    cur_t = float(start_ms)
+    reconciled: List[Dict[str, Any]] = []
+    for idx, w in enumerate(canonical_words):
+        if idx == len(canonical_words) - 1:
+            w_end = end_ms
+        else:
+            w_end = int(round(cur_t + dur_ms * (weights[idx] / total_w)))
+        reconciled.append({
+            "word_index": idx + 1,
+            "text_uthmani": w,
+            "start_ms": int(round(cur_t)),
+            "end_ms": max(int(round(cur_t)) + 40, w_end),
+            "matched": False,
+        })
+        cur_t = float(reconciled[-1]["end_ms"])
+    return _build_preamble_payload(canonical_words, canonical_text, reconciled)
+
+
+def _offset_segment_timestamps(seg_obj: Dict[str, Any], offset_ms: int) -> None:
+    """Applies a global millisecond offset to an Ayah or Preamble segment in-place."""
+    seg_obj["start_ms"] += offset_ms
+    seg_obj["end_ms"] += offset_ms
+    for w in seg_obj.get("words") or []:
+        w["start_ms"] += offset_ms
+        w["end_ms"] += offset_ms
+        for inv in w.get("intervals") or []:
+            inv["start_ms"] += offset_ms
+            inv["end_ms"] += offset_ms
+    for t_seg in seg_obj.get("timeline_segments") or []:
+        t_seg["start_ms"] += offset_ms
+        t_seg["end_ms"] += offset_ms
+
+
+def _clamp_preamble_before_first_ayah(
+    preamble_seg: Dict[str, Any],
+    first_ayah_start_ms: int,
+) -> None:
+    """Ensures a preamble phrase never overlaps past Ayah 1's start timestamp."""
+    if not preamble_seg or preamble_seg["end_ms"] <= first_ayah_start_ms:
+        return
+    words = preamble_seg.get("words") or []
+    if words and first_ayah_start_ms > words[-1]["start_ms"]:
+        words[-1]["end_ms"] = first_ayah_start_ms
+        if words[-1].get("intervals"):
+            words[-1]["intervals"][-1]["end_ms"] = first_ayah_start_ms
+        for t_seg in preamble_seg.get("timeline_segments") or []:
+            if t_seg["end_ms"] > first_ayah_start_ms:
+                t_seg["end_ms"] = max(t_seg["start_ms"] + 40, first_ayah_start_ms)
+        preamble_seg["end_ms"] = first_ayah_start_ms
+        preamble_seg["duration_ms"] = max(100, preamble_seg["end_ms"] - preamble_seg["start_ms"])
+
 
 def run_alignment_pipeline(
     normalized_wav_path: str,
@@ -963,60 +1691,52 @@ def run_alignment_pipeline(
 
     # Stage 1: Inspect opening audio (up to first 35 seconds) for Isti'adha / Basmala
     rec_offset_sec = recitation_start_sec or 0.0
-    if expect_istiadha or expect_basmala:
+    is_basmala_preamble_context = (surah_number > 1 or start_a > 1)
+    need_istiadha = bool(expect_istiadha)
+    need_basmala = bool(expect_basmala and is_basmala_preamble_context)
+
+    if need_istiadha or need_basmala:
         notify("preamble", 15, "Inspecting opening audio for Isti'adha and Basmala...")
-        head_dur = min(35.0, total_audio_duration_sec)
+        head_dur = min(max(35.0, (recitation_start_sec or 0.0) + 10.0), total_audio_duration_sec)
         head_audio = audio_np[: int(head_dur * sr)]
         try:
-            head_segs, _ = whisper_model.transcribe_original(
-                head_audio,
-                language="ar",
-                word_timestamps=True,
-                condition_on_previous_text=False
-            )
-            head_words = []
-            for s in head_segs:
-                if hasattr(s, "words") and s.words:
-                    head_words.extend(s.words)
+            head_words = _transcribe_opening_vad_words(head_audio, sr, whisper_model, max_vad_chunks=6)
 
-            norm_head = [normalize_arabic(w.word) for w in head_words]
+            if need_istiadha:
+                ist_result = align_istiadha_preamble(
+                    head_words,
+                    audio_np=audio_np,
+                    sr=sr,
+                    whisper_model=whisper_model,
+                )
+                if ist_result:
+                    preamble_meta["has_istiadha"] = True
+                    preamble_meta["istiadha"] = {k: v for k, v in ist_result.items() if k != "head_end_sec"}
+                    rec_offset_sec = max(rec_offset_sec, ist_result.get("head_end_sec", ist_result["end_ms"] / 1000.0))
+                    logger.info(
+                        f"Detected and aligned Isti'adha preamble: [{ist_result['start_ms']}ms - {ist_result['end_ms']}ms] "
+                        f"with {ist_result['word_count']} acoustic words"
+                    )
 
-            # Isti'adha check
-            if expect_istiadha:
-                for i, w in enumerate(norm_head):
-                    if w in ["الرجيم", "رجيم", "الرجم"] and i >= 1:
-                        prefix = " ".join(norm_head[:i + 1])
-                        if any(k in prefix for k in ["اعوذ", "اوز", "استعيذ", "نعوذ", "شيطان", "شيطن"]):
-                            ist_end = int(round(head_words[i].end * 1000))
-                            preamble_meta["has_istiadha"] = True
-                            preamble_meta["istiadha"] = {
-                                "text": "أَعُوذُ بِٱللَّهِ مِنَ ٱلشَّيْطَانِ ٱلرَّجِيمِ",
-                                "start_ms": 0,
-                                "end_ms": ist_end,
-                                "duration_ms": ist_end
-                            }
-                            rec_offset_sec = max(rec_offset_sec, head_words[i].end)
-                            logger.info(f"Detected Isti'adha preamble: [0ms - {ist_end}ms]")
-                            break
-
-            # Basmala check (only as unnumbered preamble if surah_number > 1 or start_a > 1)
-            is_basmala_preamble_context = (surah_number > 1 or start_a > 1)
-            if expect_basmala and is_basmala_preamble_context:
+            if need_basmala:
                 ist_end_ms = preamble_meta["istiadha"]["end_ms"] if preamble_meta["has_istiadha"] else None
-                bas_result = align_basmala_preamble(head_words, istiadha_end_ms=ist_end_ms)
+                bas_result = align_basmala_preamble(
+                    head_words,
+                    istiadha_end_ms=ist_end_ms,
+                    audio_np=audio_np,
+                    sr=sr,
+                    whisper_model=whisper_model,
+                )
                 if bas_result:
                     preamble_meta["has_basmala"] = True
-                    preamble_meta["basmala"] = {
-                        "text": bas_result["text"],
-                        "start_ms": bas_result["start_ms"],
-                        "end_ms": bas_result["end_ms"],
-                        "duration_ms": bas_result["duration_ms"],
-                        "words": bas_result["words"]
-                    }
+                    preamble_meta["basmala"] = {k: v for k, v in bas_result.items() if k != "head_end_sec"}
                     rec_offset_sec = max(rec_offset_sec, bas_result.get("head_end_sec", bas_result["end_ms"] / 1000.0))
-                    logger.info(f"Detected and aligned Basmala preamble: [{bas_result['start_ms']}ms - {bas_result['end_ms']}ms] with {len(bas_result['words'])} acoustic words")
+                    logger.info(
+                        f"Detected and aligned Basmala preamble: [{bas_result['start_ms']}ms - {bas_result['end_ms']}ms] "
+                        f"with {bas_result['word_count']} acoustic words"
+                    )
                 else:
-                    logger.info("Basmala not detected directly in head words: will anchor before first Ayah start.")
+                    logger.info("Basmala not detected directly in opening VAD segments: will align before first Ayah start.")
         except Exception as e:
             logger.warning(f"Error inspecting preambles: {e}")
 
@@ -1029,57 +1749,42 @@ def run_alignment_pipeline(
     target_subchunk_sec = 75.0
     subchunk_overlap_sec = 2.5
 
-    if len(parts_meta) > 1:
-        # User specified split points: subdivide each part if it exceeds 90s for optimal Whisper precision
-        part_task_counter = 1
-        for p in parts_meta:
-            p_s = float(p["start_sec"])
-            p_e = float(p["end_sec"])
-            p_dur = p_e - p_s
-            if p_dur <= 90.0:
-                s_idx = int(p_s * sr)
-                e_idx = int(p_e * sr)
-                parallel_tasks.append({
-                    "part_index": part_task_counter,
-                    "start_sec": p_s,
-                    "end_sec": p_e,
-                    "audio": audio_np[s_idx:e_idx]
-                })
-                part_task_counter += 1
+    def append_range_subchunks(range_s: float, range_e: float) -> None:
+        cur_t = range_s
+        while cur_t < range_e:
+            nominal_end = cur_t + target_subchunk_sec
+            if range_e - cur_t <= 90.0 or nominal_end >= range_e:
+                sub_e = range_e
             else:
-                cur_t = p_s
-                while cur_t < p_e:
-                    sub_e = min(p_e, cur_t + target_subchunk_sec)
-                    s_idx = int(cur_t * sr)
-                    e_idx = int(sub_e * sr)
-                    parallel_tasks.append({
-                        "part_index": part_task_counter,
-                        "start_sec": cur_t,
-                        "end_sec": sub_e,
-                        "audio": audio_np[s_idx:e_idx]
-                    })
-                    part_task_counter += 1
-                    if sub_e >= p_e:
-                        break
-                    cur_t += (target_subchunk_sec - subchunk_overlap_sec)
-    else:
-        # Whole audio single-pass: rolling ~75s sub-chunks across workers
-        cur_t = 0.0
-        part_task_counter = 1
-        while cur_t < total_audio_duration_sec:
-            sub_e = min(total_audio_duration_sec, cur_t + target_subchunk_sec)
+                sub_e = _find_quiet_cut_sec(
+                    audio_np,
+                    sr,
+                    cur_t + 62.0,
+                    min(range_e - 10.0, cur_t + 82.0),
+                    fallback_sec=nominal_end,
+                )
             s_idx = int(cur_t * sr)
             e_idx = int(sub_e * sr)
             parallel_tasks.append({
-                "part_index": part_task_counter,
+                "part_index": len(parallel_tasks) + 1,
                 "start_sec": cur_t,
                 "end_sec": sub_e,
                 "audio": audio_np[s_idx:e_idx]
             })
-            part_task_counter += 1
-            if sub_e >= total_audio_duration_sec:
+            if sub_e >= range_e:
                 break
-            cur_t += (target_subchunk_sec - subchunk_overlap_sec)
+            cur_t = max(cur_t + 10.0, sub_e - subchunk_overlap_sec)
+
+    if len(parts_meta) > 1:
+        part_boundary_overlap_sec = 1.5
+        for p_idx, p in enumerate(parts_meta):
+            raw_s = float(p["start_sec"])
+            raw_e = float(p["end_sec"])
+            p_s = max(0.0, raw_s - part_boundary_overlap_sec) if p_idx > 0 else raw_s
+            p_e = min(total_audio_duration_sec, raw_e + part_boundary_overlap_sec) if p_idx < len(parts_meta) - 1 else raw_e
+            append_range_subchunks(p_s, p_e)
+    else:
+        append_range_subchunks(0.0, total_audio_duration_sec)
 
     total_chunks = len(parallel_tasks)
     notify(
@@ -1217,6 +1922,7 @@ def run_alignment_pipeline(
     notify("alignment_start", 50, f"Reconciling exact word timestamps for {total_ayahs} Ayahs...")
 
     aligned_ayahs_output = []
+    rms_db_25ms = _compute_rms_db_25ms(audio_np, sr)
     for idx, a in enumerate(canonical_ayahs):
         a_num = a["number_in_surah"]
         exp_words = a["words"]
@@ -1272,7 +1978,10 @@ def run_alignment_pipeline(
         reconciled_words, timeline_segments = extract_ayah_repetitions_and_timeline(
             canonical_words=exp_words,
             reconciled_words=reconciled_words,
-            spoken_words=slice_transcribed
+            spoken_words=slice_transcribed,
+            audio_np=audio_np,
+            sr=sr,
+            rms_db_25ms=rms_db_25ms,
         )
 
         a_start_ms = reconciled_words[0]["start_ms"] if reconciled_words else 0
@@ -1300,34 +2009,124 @@ def run_alignment_pipeline(
             {"current_ayah": a_num, "total_ayahs": total_ayahs}
         )
 
-    # Finalize Basmala anchor if marked by user and not yet detected
-    first_ayah_num = canonical_ayahs[0]["number_in_surah"]
-    if expect_basmala and (surah_number > 1 or start_a > 1) and not preamble_meta["has_basmala"]:
-        if aligned_ayahs_output and aligned_ayahs_output[0]["start_ms"] > 1500:
-            bas_end_ms = aligned_ayahs_output[0]["start_ms"]
-            bas_start_ms = preamble_meta["istiadha"]["end_ms"] if preamble_meta["has_istiadha"] else 0
-            dur_ms = max(100, bas_end_ms - bas_start_ms)
-            w1_end = bas_start_ms + int(dur_ms * 0.15)
-            w2_end = bas_start_ms + int(dur_ms * 0.40)
-            w3_end = bas_start_ms + int(dur_ms * 0.70)
-            w4_end = bas_end_ms
-            preamble_meta["has_basmala"] = True
-            preamble_meta["basmala"] = {
-                "text": "بِسْمِ ٱللَّهِ ٱلرَّحْمَٰنِ ٱلرَّحِيمِ",
-                "start_ms": bas_start_ms,
-                "end_ms": bas_end_ms,
-                "duration_ms": dur_ms,
-                "words": [
-                    {"word_index": 1, "text_uthmani": "بِسْمِ", "start_ms": bas_start_ms, "end_ms": w1_end, "matched": False},
-                    {"word_index": 2, "text_uthmani": "ٱللَّهِ", "start_ms": w1_end, "end_ms": w2_end, "matched": False},
-                    {"word_index": 3, "text_uthmani": "ٱلرَّحْمَٰنِ", "start_ms": w2_end, "end_ms": w3_end, "matched": False},
-                    {"word_index": 4, "text_uthmani": "ٱلرَّحِيمِ", "start_ms": w3_end, "end_ms": w4_end, "matched": False},
-                ]
-            }
-            logger.info(f"Anchored Basmala preamble before Ayah {first_ayah_num}: [{bas_start_ms}ms - {bas_end_ms}ms] with 4 proportional word intervals")
-
-    # Sort in Quranic sequence
+    # Sort in Quranic sequence and refine inter-ayah pauses at boundaries
     aligned_ayahs_output.sort(key=lambda x: x["ayah_number"])
+    _refine_ayah_boundaries_with_pauses(aligned_ayahs_output, audio_np, sr, rms_db_25ms=rms_db_25ms)
+
+    # Stage 4b: Recover & force-align any missed preamble inside the isolated pre-Ayah-1 window
+    first_ayah_start_ms = aligned_ayahs_output[0]["start_ms"] if aligned_ayahs_output else 0
+    first_ayah_num = aligned_ayahs_output[0]["ayah_number"] if aligned_ayahs_output else start_a
+
+    if aligned_ayahs_output and first_ayah_start_ms > 1200:
+        missing_ist = need_istiadha and not preamble_meta["has_istiadha"]
+        missing_bas = need_basmala and not preamble_meta["has_basmala"]
+
+        if missing_ist or missing_bas:
+            pre_ceil_sec = float(first_ayah_start_ms) / 1000.0
+            if missing_ist and preamble_meta["has_basmala"] and preamble_meta["basmala"]:
+                pre_ceil_sec = min(pre_ceil_sec, float(preamble_meta["basmala"]["start_ms"]) / 1000.0)
+
+            if pre_ceil_sec > 1.0:
+                try:
+                    pre_audio = audio_np[: int(round(pre_ceil_sec * sr))]
+                    pre_words = _transcribe_opening_vad_words(pre_audio, sr, whisper_model, max_vad_chunks=4)
+
+                    if missing_ist:
+                        ist_res = align_istiadha_preamble(
+                            pre_words,
+                            audio_np=audio_np,
+                            sr=sr,
+                            whisper_model=whisper_model,
+                        )
+                        if ist_res:
+                            preamble_meta["has_istiadha"] = True
+                            preamble_meta["istiadha"] = {k: v for k, v in ist_res.items() if k != "head_end_sec"}
+                            logger.info(
+                                f"Stage 4b recovered Isti'adha preamble: [{ist_res['start_ms']}ms - {ist_res['end_ms']}ms] "
+                                f"with {ist_res['word_count']} acoustic words"
+                            )
+
+                    if missing_bas:
+                        ist_end_ms = preamble_meta["istiadha"]["end_ms"] if preamble_meta["has_istiadha"] else None
+                        bas_res = align_basmala_preamble(
+                            pre_words,
+                            istiadha_end_ms=ist_end_ms,
+                            audio_np=audio_np,
+                            sr=sr,
+                            whisper_model=whisper_model,
+                        )
+                        if bas_res:
+                            preamble_meta["has_basmala"] = True
+                            preamble_meta["basmala"] = {k: v for k, v in bas_res.items() if k != "head_end_sec"}
+                            logger.info(
+                                f"Stage 4b recovered Basmala preamble: [{bas_res['start_ms']}ms - {bas_res['end_ms']}ms] "
+                                f"with {bas_res['word_count']} acoustic words"
+                            )
+                except Exception as e:
+                    logger.warning(f"Stage 4b pre-Ayah preamble scan failed: {e}")
+
+        # If Basmala is still missing after Stage 4b transcription scan, force-align on VAD-trimmed pre-Ayah-1 window
+        if need_basmala and not preamble_meta["has_basmala"] and first_ayah_start_ms > 1500:
+            bas_floor_sec = (
+                float(preamble_meta["istiadha"]["end_ms"]) / 1000.0
+                if preamble_meta["has_istiadha"] and preamble_meta["istiadha"]
+                else 0.0
+            )
+            bas_ceil_sec = float(first_ayah_start_ms) / 1000.0
+            if bas_ceil_sec - bas_floor_sec > 0.8:
+                slice_audio = audio_np[int(round(bas_floor_sec * sr)) : int(round(bas_ceil_sec * sr))]
+                win_start_sec, win_end_sec = _trim_window_with_vad(slice_audio, sr, bas_floor_sec)
+                forced_bas = _forced_align_preamble_window(
+                    canonical_words=CANONICAL_BASMALA_WORDS,
+                    canonical_text=CANONICAL_BASMALA_TEXT,
+                    audio_np=audio_np,
+                    sr=sr,
+                    win_start_sec=win_start_sec,
+                    win_end_sec=win_end_sec,
+                    whisper_model=whisper_model,
+                )
+                if forced_bas:
+                    preamble_meta["has_basmala"] = True
+                    preamble_meta["basmala"] = {k: v for k, v in forced_bas.items() if k != "head_end_sec"}
+                    logger.info(
+                        f"Forced-aligned Basmala preamble before Ayah {first_ayah_num}: "
+                        f"[{forced_bas['start_ms']}ms - {forced_bas['end_ms']}ms] with {forced_bas['word_count']} acoustic words"
+                    )
+                else:
+                    bas_start_ms = max(int(round(bas_floor_sec * 1000)), int(round(win_start_sec * 1000)))
+                    bas_end_ms = min(first_ayah_start_ms, int(round(win_end_sec * 1000)))
+                    if bas_end_ms - bas_start_ms < 800:
+                        bas_start_ms = int(round(bas_floor_sec * 1000))
+                        bas_end_ms = first_ayah_start_ms
+                    preamble_meta["has_basmala"] = True
+                    preamble_meta["basmala"] = {
+                        k: v
+                        for k, v in _build_proportional_preamble(
+                            CANONICAL_BASMALA_WORDS,
+                            CANONICAL_BASMALA_TEXT,
+                            bas_start_ms,
+                            bas_end_ms,
+                        ).items()
+                        if k != "head_end_sec"
+                    }
+                    logger.info(
+                        f"Anchored Basmala preamble before Ayah {first_ayah_num}: "
+                        f"[{bas_start_ms}ms - {bas_end_ms}ms] with proportional word intervals"
+                    )
+
+    # Extend sustained melodic Madd tails and guarantee non-overlapping preamble -> Ayah 1 boundaries
+    if aligned_ayahs_output:
+        if preamble_meta["has_basmala"] and preamble_meta["basmala"]:
+            _extend_preamble_madd_tail(preamble_meta["basmala"], rms_db_25ms, first_ayah_start_ms)
+            _clamp_preamble_before_first_ayah(preamble_meta["basmala"], first_ayah_start_ms)
+        if preamble_meta["has_istiadha"] and preamble_meta["istiadha"]:
+            ist_ceil = (
+                preamble_meta["basmala"]["start_ms"]
+                if preamble_meta["has_basmala"] and preamble_meta["basmala"]
+                else first_ayah_start_ms
+            )
+            _extend_preamble_madd_tail(preamble_meta["istiadha"], rms_db_25ms, ist_ceil)
+            _clamp_preamble_before_first_ayah(preamble_meta["istiadha"], ist_ceil)
 
     notify("complete", 100, "Alignment complete! Ready for karaoke verification and export.")
 
@@ -1472,41 +2271,20 @@ def run_multi_segment_pipeline(
         # Adjust preamble timestamps with global offset
         preamble = seg_result.get("preamble") or {}
         if preamble.get("has_istiadha") and preamble.get("istiadha"):
-            preamble["istiadha"]["start_ms"] += offset_ms
-            preamble["istiadha"]["end_ms"] += offset_ms
+            _offset_segment_timestamps(preamble["istiadha"], offset_ms)
 
         if preamble.get("has_basmala") and preamble.get("basmala"):
-            preamble["basmala"]["start_ms"] += offset_ms
-            preamble["basmala"]["end_ms"] += offset_ms
-            if preamble["basmala"].get("words"):
-                for w in preamble["basmala"]["words"]:
-                    w["start_ms"] += offset_ms
-                    w["end_ms"] += offset_ms
+            _offset_segment_timestamps(preamble["basmala"], offset_ms)
 
         # Adjust ayah & word timestamps with global offset
         seg_ayahs = seg_result.get("ayahs") or []
         for ayah in seg_ayahs:
-            ayah["start_ms"] += offset_ms
-            ayah["end_ms"] += offset_ms
+            _offset_segment_timestamps(ayah, offset_ms)
             ayah["segment_id"] = seg_id
             ayah["segment_label"] = seg_label
             ayah["surah_number"] = surah_num
             ayah["surah_name_en"] = seg_result["surah_name_en"]
             ayah["surah_name_ar"] = seg_result["surah_name_ar"]
-
-            if ayah.get("words"):
-                for w in ayah["words"]:
-                    w["start_ms"] += offset_ms
-                    w["end_ms"] += offset_ms
-                    if w.get("intervals"):
-                        for inv in w["intervals"]:
-                            inv["start_ms"] += offset_ms
-                            inv["end_ms"] += offset_ms
-
-            if ayah.get("timeline_segments"):
-                for seg in ayah["timeline_segments"]:
-                    seg["start_ms"] += offset_ms
-                    seg["end_ms"] += offset_ms
 
             all_ayahs.append(ayah)
 

@@ -66,6 +66,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     isVideo: false,
     videoUrl: null,
     splitPoints: [],
+    activeSplitPreset: null,
     salatSegments: [],
     surahList: [],
     karaokeResult: null,
@@ -98,6 +99,8 @@ document.addEventListener('DOMContentLoaded', async () => {
       audioDurationSec: state.audioDurationSec,
       audioDurationFormatted: state.audioDurationFormatted,
       splitPoints: state.splitPoints,
+      activeSplitPreset: state.activeSplitPreset ?? null,
+      recitationStartSec: state.recitationStartSec,
       salatSegments: state.salatSegments,
       currentStep: state.currentStep || 'step1',
       karaokeResult: state.karaokeResult,
@@ -262,6 +265,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   const recitationStartBtnText = document.getElementById('recitationStartBtnText') as HTMLElement;
   const autoSuggestBtn = document.getElementById('autoSuggestBtn') as HTMLButtonElement;
   const resetSplitsBtn = document.getElementById('resetSplitsBtn') as HTMLButtonElement;
+  const resetSplitsBtnBottom = document.getElementById('resetSplitsBtnBottom') as HTMLButtonElement | null;
   const confirmAndAlignBtn = document.getElementById('confirmAndAlignBtn') as HTMLButtonElement;
 
   // Single Surah Parts Schedule
@@ -348,6 +352,8 @@ document.addEventListener('DOMContentLoaded', async () => {
       activeMedia.currentTime = ms / 1000.0;
       karaokeAyahsContainer.querySelectorAll('.word-active').forEach(el => el.classList.remove('word-active'));
       karaokeAyahsContainer.querySelectorAll('.ayah-active').forEach(el => el.classList.remove('ayah-active'));
+      karaokeAyahsContainer.querySelectorAll('.preamble-active').forEach(el => el.classList.remove('preamble-active'));
+      karaokeAyahsContainer.querySelectorAll('.preamble-row-active').forEach(el => el.classList.remove('preamble-row-active'));
       activeMedia.play();
     }
   };
@@ -386,6 +392,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   window.removeSplit = (index: number) => {
     if (studioPlayer) {
+      setActiveSplitPreset(null);
       studioPlayer.removeSplitPoint(index);
       saveStudioSession();
     }
@@ -400,7 +407,8 @@ document.addEventListener('DOMContentLoaded', async () => {
       const nextBound = index < currentSplits.length - 1 ? currentSplits[index + 1] - 5 : dur - 5;
       const newT = Math.max(prevBound, Math.min(nextBound, currentSplits[index] + deltaSec));
       currentSplits[index] = Math.round(newT * 100) / 100;
-      studioPlayer.setSplitPoints(currentSplits);
+      setActiveSplitPreset(null);
+      studioPlayer.setSplitPoints(currentSplits, true);
       saveStudioSession();
     }
   };
@@ -1264,6 +1272,9 @@ document.addEventListener('DOMContentLoaded', async () => {
       state.audioUrl = apiUrl(data.audio_url);
       state.isVideo = Boolean(data.is_video);
       state.videoUrl = data.video_url ? apiUrl(data.video_url) : null;
+      state.splitPoints = [];
+      state.recitationStartSec = null;
+      setActiveSplitPreset(null);
       state.currentStep = 'step3';
 
       // Update Step 3 Summary badge
@@ -1329,57 +1340,120 @@ document.addEventListener('DOMContentLoaded', async () => {
   splitPresetAutoWaqfBtn?.addEventListener('click', () => applyAutoWaqfSplits());
 
   // Timeline Quick Presets
-  const timelinePreset5mBtn = document.getElementById('timelinePreset5mBtn');
-  const timelinePreset10mBtn = document.getElementById('timelinePreset10mBtn');
-  const timelinePreset15mBtn = document.getElementById('timelinePreset15mBtn');
-  const timelinePreset20mBtn = document.getElementById('timelinePreset20mBtn');
+  const timelinePreset5mBtn = document.getElementById('timelinePreset5mBtn') as HTMLButtonElement | null;
+  const timelinePreset10mBtn = document.getElementById('timelinePreset10mBtn') as HTMLButtonElement | null;
+  const timelinePreset15mBtn = document.getElementById('timelinePreset15mBtn') as HTMLButtonElement | null;
+  const timelinePreset20mBtn = document.getElementById('timelinePreset20mBtn') as HTMLButtonElement | null;
 
   timelinePreset5mBtn?.addEventListener('click', () => applySplitPreset(5));
   timelinePreset10mBtn?.addEventListener('click', () => applySplitPreset(10));
   timelinePreset15mBtn?.addEventListener('click', () => applySplitPreset(15));
   timelinePreset20mBtn?.addEventListener('click', () => applySplitPreset(20));
 
-  async function applySplitPreset(targetPartDurationMin: number): Promise<void> {
-    if (!state.jobId) return;
+  let isCalculatingSplits = false;
+
+  function setActiveSplitPreset(preset: 5 | 10 | 15 | 20 | 'auto' | null): void {
+    state.activeSplitPreset = preset;
+    const presetVal = preset === null ? '' : String(preset);
+
+    document.querySelectorAll<HTMLButtonElement>('[data-timeline-preset]').forEach((btn) => {
+      const isMatch = presetVal !== '' && btn.dataset.timelinePreset === presetVal;
+      btn.setAttribute('aria-pressed', isMatch ? 'true' : 'false');
+    });
+
+    document.querySelectorAll<HTMLButtonElement>('[data-split-preset]').forEach((btn) => {
+      const isMatch = presetVal !== '' && btn.dataset.splitPreset === presetVal;
+      btn.setAttribute('aria-pressed', isMatch ? 'true' : 'false');
+    });
+  }
+
+  function setSplitPresetLoading(loading: boolean): void {
+    isCalculatingSplits = loading;
+    document.querySelectorAll<HTMLButtonElement>('[data-timeline-preset], [data-split-preset]').forEach((btn) => {
+      btn.setAttribute('aria-disabled', loading ? 'true' : 'false');
+    });
+    if (autoSuggestBtn) {
+      autoSuggestBtn.disabled = loading;
+    }
+  }
+
+  async function applySplitPreset(targetPartDurationMin: 5 | 10 | 15 | 20): Promise<void> {
+    if (!state.jobId || isCalculatingSplits) return;
+    setActiveSplitPreset(targetPartDurationMin);
+    setSplitPresetLoading(true);
     try {
       if (splitPromptModal) splitPromptModal.classList.add('hidden');
       if (step1Section) step1Section.classList.add('hidden');
-      initWaveSurferStudio();
-      const splits = await fetchSuggestedSplits(state.jobId, targetPartDurationMin);
+      if (!studioPlayer || step3Section.classList.contains('hidden')) {
+        initWaveSurferStudio();
+      }
+      const splits = await fetchSuggestedSplits(
+        state.jobId,
+        targetPartDurationMin,
+        undefined,
+        state.surahNumber,
+        state.startAyah,
+        state.isPartial ? state.endAyah : null
+      );
       state.splitPoints = splits;
       if (studioPlayer) {
-        studioPlayer.setSplitPoints(splits);
+        studioPlayer.setSplitPoints(splits, false);
       }
       updatePartsTable();
       saveStudioSession();
     } catch (err: any) {
       console.error(err);
       alert('Error calculating split preset: ' + err.message);
+    } finally {
+      setSplitPresetLoading(false);
     }
   }
 
   async function applyAutoWaqfSplits(): Promise<void> {
-    if (!state.jobId) return;
+    if (!state.jobId || isCalculatingSplits) return;
+    setActiveSplitPreset('auto');
+    setSplitPresetLoading(true);
+    if (autoSuggestBtn) {
+      autoSuggestBtn.innerHTML = `<span>⏳</span><span>Finding Ayah pauses...</span>`;
+    }
     try {
       if (splitPromptModal) splitPromptModal.classList.add('hidden');
       if (step1Section) step1Section.classList.add('hidden');
-      initWaveSurferStudio();
-      const splits = await fetchSuggestedSplits(state.jobId);
+      if (!studioPlayer || step3Section.classList.contains('hidden')) {
+        initWaveSurferStudio();
+      }
+      const splits = await fetchSuggestedSplits(
+        state.jobId,
+        undefined,
+        undefined,
+        state.surahNumber,
+        state.startAyah,
+        state.isPartial ? state.endAyah : null
+      );
       state.splitPoints = splits;
       if (studioPlayer) {
-        studioPlayer.setSplitPoints(splits);
+        studioPlayer.setSplitPoints(splits, false);
       }
       updatePartsTable();
       saveStudioSession();
+      if (splits.length === 0) {
+        alert('No long pauses (>= 0.35s) found outside short audio. You can manually add split markers with "S".');
+      }
     } catch (err: any) {
       console.error(err);
       alert('Error detecting silence waqf pauses: ' + err.message);
+    } finally {
+      setSplitPresetLoading(false);
+      if (autoSuggestBtn) {
+        autoSuggestBtn.innerHTML = `<span>✨</span><span>Auto-Waqf Silences</span>`;
+      }
     }
   }
 
   modalOptionA.addEventListener('click', () => {
     splitPromptModal.classList.add('hidden');
     step1Section.classList.add('hidden');
+    setActiveSplitPreset(null);
     initWaveSurferStudio();
   });
 
@@ -1387,6 +1461,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     splitPromptModal.classList.add('hidden');
     step1Section.classList.add('hidden');
     state.splitPoints = [];
+    setActiveSplitPreset(null);
     startAlignmentPipeline();
   });
 
@@ -1400,6 +1475,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     if (studioPlayer) {
       studioPlayer.destroy();
     }
+    window.removeEventListener('keydown', handleTimelineKeys);
 
     if (state.mode === 'salat_jammat') {
       if (step3Title) step3Title.textContent = "🕌 Salat Jama'ah Recitation Timeline & Segments";
@@ -1418,6 +1494,7 @@ document.addEventListener('DOMContentLoaded', async () => {
       singleSurahPartsContainer?.classList.remove('hidden');
       salatSegmentsContainer?.classList.add('hidden');
       resetSplitsBtn?.classList.remove('hidden');
+      setActiveSplitPreset(state.activeSplitPreset ?? null);
     }
 
     studioPlayer = new WaveSurferStudioController({
@@ -1438,8 +1515,11 @@ document.addEventListener('DOMContentLoaded', async () => {
           updatePartsTable();
         }
       },
-      onSplitPointsChange: (splits) => {
+      onSplitPointsChange: (splits, userInitiated) => {
         state.splitPoints = splits;
+        if (userInitiated) {
+          setActiveSplitPreset(null);
+        }
         updatePartsTable();
         saveStudioSession();
       },
@@ -1447,12 +1527,25 @@ document.addEventListener('DOMContentLoaded', async () => {
         state.salatSegments = segs;
         renderSalatSegmentsTable();
         saveStudioSession();
+      },
+      onPlayStateChange: (isPlaying) => {
+        playPauseIcon.textContent = isPlaying ? '❚❚' : '▶';
       }
     });
 
     if (state.mode === 'salat_jammat') {
       studioPlayer.setSalatSegments(state.salatSegments);
       renderSalatSegmentsTable();
+    } else {
+      if (state.splitPoints.length > 0) {
+        studioPlayer.setSplitPoints(state.splitPoints, false);
+      }
+      if (state.recitationStartSec !== null) {
+        studioPlayer.setRecitationStart(state.recitationStartSec);
+        recitationStartBtnText.textContent = `Start: ${state.recitationStartSec.toFixed(2)}s ✕`;
+        setRecitationStartBtn.classList.remove('bg-amber-500/10', 'border-amber-500/30');
+        setRecitationStartBtn.classList.add('bg-amber-500/40', 'border-amber-400');
+      }
     }
 
     window.addEventListener('keydown', handleTimelineKeys);
@@ -1482,7 +1575,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     if (state.recitationStartSec !== null) {
       state.recitationStartSec = null;
       studioPlayer.setRecitationStart(null);
-      recitationStartBtnText.textContent = "Recitation Start (Key: 'R')";
+      recitationStartBtnText.textContent = "Recitation Start (R)";
       setRecitationStartBtn.classList.remove('bg-amber-500/40', 'border-amber-400');
       setRecitationStartBtn.classList.add('bg-amber-500/10', 'border-amber-500/30');
     } else {
@@ -1501,7 +1594,6 @@ document.addEventListener('DOMContentLoaded', async () => {
   playPauseBtn.addEventListener('click', () => {
     if (!studioPlayer) return;
     studioPlayer.playPause();
-    playPauseIcon.textContent = studioPlayer.isPlaying() ? '❚❚' : '▶';
   });
 
   skipBackBtn.addEventListener('click', () => studioPlayer?.skip(-5));
@@ -1524,32 +1616,16 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
   });
 
-  resetSplitsBtn.addEventListener('click', () => {
+  const handleResetSplits = () => {
+    setActiveSplitPreset(null);
     studioPlayer?.resetSplits();
     saveStudioSession();
-  });
+  };
 
-  autoSuggestBtn.addEventListener('click', async () => {
-    if (!state.jobId || !studioPlayer) return;
-    autoSuggestBtn.disabled = true;
-    autoSuggestBtn.innerHTML = `<span>⏳</span><span>Analyzing silences...</span>`;
+  resetSplitsBtn.addEventListener('click', handleResetSplits);
+  resetSplitsBtnBottom?.addEventListener('click', handleResetSplits);
 
-    try {
-      const suggestions = await fetchSuggestedSplits(state.jobId);
-      if (suggestions.length === 0) {
-        alert('No long silences (>= 1.5s) found. Try manually listening and pressing "S".');
-      } else {
-        studioPlayer.setSplitPoints(suggestions);
-        saveStudioSession();
-      }
-    } catch (err: any) {
-      console.error(err);
-      alert('Auto-suggest error: ' + err.message);
-    } finally {
-      autoSuggestBtn.disabled = false;
-      autoSuggestBtn.innerHTML = `<span>✨</span><span>Auto-Suggest at Long Silences</span>`;
-    }
-  });
+  autoSuggestBtn.addEventListener('click', () => applyAutoWaqfSplits());
 
   function updatePartsTable(): void {
     const totalDur = state.audioDurationSec || (studioPlayer ? studioPlayer.getDuration() : 0);
@@ -1717,6 +1793,18 @@ document.addEventListener('DOMContentLoaded', async () => {
 
         updateStageCards(data.stage, percent);
 
+        // Handle server-side job failure cleanly instead of staying stuck on progress bar
+        if (data.stage === 'failed') {
+          if (progressEventSource) {
+            progressEventSource.close();
+            progressEventSource = null;
+          }
+          step4ProgressSection.classList.add('hidden');
+          initWaveSurferStudio();
+          alert('Alignment failed: ' + (data.message || 'Unknown error'));
+          return;
+        }
+
         // Only transition to Step 4 when alignment has genuinely completed 100%
         const isJobComplete = (data.stage === 'complete' || data.stage === 'completed') && (percent >= 98 || (data.percent || 0) >= 100);
 
@@ -1826,7 +1914,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
       const activeAyahs = (result.all_ayahs && result.all_ayahs.length > 0) ? result.all_ayahs : (result.ayahs || []);
       renderKaraokeAyahs(karaokeAyahsContainer, activeAyahs, result.preamble || null, result.segments);
-      setupKaraokeSync(activeMedia, karaokePlayBtn, karaokeCurrentTime, karaokeSeekSlider, activeAyahs, karaokeAyahsContainer, result.preamble || null);
+      setupKaraokeSync(activeMedia, karaokePlayBtn, karaokeCurrentTime, karaokeSeekSlider, activeAyahs, karaokeAyahsContainer, result.preamble || null, result.segments || null);
 
       saveStudioSession('step4');
     } catch (err: any) {
@@ -1889,6 +1977,8 @@ document.addEventListener('DOMContentLoaded', async () => {
             state.audioDurationSec = session.audioDurationSec || jobInfo.duration_sec || 0;
             state.audioDurationFormatted = session.audioDurationFormatted || jobInfo.duration_formatted || '00:00:00';
             state.splitPoints = session.splitPoints || [];
+            state.activeSplitPreset = session.activeSplitPreset ?? null;
+            state.recitationStartSec = session.recitationStartSec ?? null;
             state.salatSegments = session.salatSegments || [];
             state.currentStep = session.currentStep || 'step1';
 

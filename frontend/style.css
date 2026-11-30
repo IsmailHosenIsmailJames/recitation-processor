@@ -22,16 +22,25 @@ html.dark {
   font-family: 'Amiri', 'Scheherazade New', 'Traditional Arabic', serif;
 }
 
-/* Karaoke Word Span Styling */
+/* Karaoke Word Span/Button Styling */
 .quran-word {
   display: inline-block;
   padding: 0.15rem 0.35rem;
   margin: 0.1rem 0.15rem;
   border-radius: 0.375rem;
+  border: 0;
+  background: transparent;
+  font: inherit;
+  line-height: inherit;
   cursor: pointer;
-  transition: all 0.15s ease-in-out;
+  transition: background-color 0.15s ease-in-out, color 0.15s ease-in-out, box-shadow 0.15s ease-in-out, transform 0.15s ease-in-out;
   user-select: none;
   color: var(--quran-text-color);
+}
+
+.quran-word:focus-visible {
+  outline: 2px solid #10b981;
+  outline-offset: 2px;
 }
 
 .quran-word:hover {
@@ -49,34 +58,96 @@ html.dark .quran-word:hover {
   background: linear-gradient(135deg, #10b981, #059669) !important;
   color: #ffffff !important;
   box-shadow: 0 0 16px rgba(16, 185, 129, 0.6);
-  transform: scale(1.08);
   font-weight: 700;
 }
 
-/* Active Ayah Card Highlight */
-.ayah-card {
-  transition: all 0.25s cubic-bezier(0.4, 0, 0.2, 1);
+@media (prefers-reduced-motion: no-preference) {
+  .quran-word.word-active {
+    transform: scale(1.08);
+  }
 }
 
-.ayah-card.ayah-active {
+/* Active Ayah & Preamble Card Highlight */
+.ayah-card,
+.preamble-card {
+  transition: border-color 0.25s cubic-bezier(0.4, 0, 0.2, 1), background-color 0.25s cubic-bezier(0.4, 0, 0.2, 1), box-shadow 0.25s cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+.ayah-card.ayah-active,
+.preamble-card.preamble-active {
   border-color: rgba(16, 185, 129, 0.7) !important;
-  background-color: rgba(240, 253, 244, 0.7) !important;
   box-shadow: 0 10px 25px -5px rgba(16, 185, 129, 0.15);
 }
 
-html.dark .ayah-card.ayah-active {
+.ayah-card.ayah-active {
+  background-color: rgba(240, 253, 244, 0.7) !important;
+}
+
+html.dark .ayah-card.ayah-active,
+html.dark .preamble-card.preamble-active {
   border-color: rgba(16, 185, 129, 0.6) !important;
-  background-color: rgba(15, 23, 42, 0.95) !important;
   box-shadow: 0 10px 25px -5px rgba(16, 185, 129, 0.2), 0 8px 10px -6px rgba(16, 185, 129, 0.1);
 }
 
+html.dark .ayah-card.ayah-active {
+  background-color: rgba(15, 23, 42, 0.95) !important;
+}
+
+.preamble-row {
+  border-radius: 0.75rem;
+  padding: 0.5rem 0.75rem;
+  border: 1px solid transparent;
+  transition: border-color 0.2s ease, background-color 0.2s ease;
+}
+
+.preamble-row.preamble-row-active {
+  border-color: rgba(16, 185, 129, 0.45);
+  background-color: rgba(16, 185, 129, 0.08);
+}
+
+/* Split Preset Toggle Buttons (driven directly by aria-pressed) */
+.split-preset-btn:focus-visible,
+.modal-split-preset-btn:focus-visible {
+  outline: 2px solid #10b981;
+  outline-offset: 2px;
+}
+
+.split-preset-btn[aria-pressed="true"] {
+  background-color: #10b981 !important;
+  color: #020617 !important;
+  font-weight: 700;
+  box-shadow: 0 1px 3px rgba(16, 185, 129, 0.35);
+}
+
+.modal-split-preset-btn[aria-pressed="true"] {
+  border: 2px solid rgba(16, 185, 129, 0.75) !important;
+  background-color: rgba(16, 185, 129, 0.14) !important;
+  box-shadow: 0 2px 8px rgba(16, 185, 129, 0.15);
+}
+
+.split-preset-btn[aria-disabled="true"],
+.modal-split-preset-btn[aria-disabled="true"] {
+  opacity: 0.65;
+  cursor: wait;
+}
+
 /* WaveSurfer Region / Split Marker Styling */
-.wavesurfer-region {
-  border-right: 2px dashed #10b981 !important;
+.wavesurfer-region,
+[part~="region"] {
+  border-right: 2px dashed rgba(16, 185, 129, 0.7) !important;
   transition: opacity 0.2s ease;
 }
 
-.wavesurfer-handle {
+[part~="region-content"] {
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+  padding: 2px 6px !important;
+  line-height: 1.2;
+}
+
+.wavesurfer-handle,
+[part~="region-handle"] {
   width: 6px !important;
   background-color: #34d399 !important;
   border-radius: 2px;

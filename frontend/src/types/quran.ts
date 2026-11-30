@@ -20,6 +20,7 @@ export interface WordTimestamp {
   text_uthmani: string;
   start_ms: number;
   end_ms: number;
+  matched?: boolean;
   intervals?: WordInterval[];
 }
 
@@ -44,7 +45,9 @@ export interface PreambleSegment {
   start_ms: number;
   end_ms: number;
   duration_ms: number;
+  word_count?: number;
   words?: WordTimestamp[];
+  timeline_segments?: TimelineSegment[];
 }
 
 export interface PreambleMeta {

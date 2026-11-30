@@ -22,6 +22,7 @@ from backend.audio_utils import (
     format_duration,
     normalize_to_16k_wav,
     suggest_split_points,
+    suggest_split_points_with_silences,
     slice_audio_into_parts,
     is_video_file
 )
@@ -382,7 +383,7 @@ def api_suggest_splits(payload: Dict[str, Any]):
     target_part_duration_min = payload.get("target_part_duration_min")
     num_parts = payload.get("num_parts")
     try:
-        suggested = suggest_split_points(
+        suggested, silences_found = suggest_split_points_with_silences(
             normalized_wav,
             target_part_duration_min=float(target_part_duration_min) if target_part_duration_min is not None else None,
             num_parts=int(num_parts) if num_parts is not None else None
@@ -390,7 +391,8 @@ def api_suggest_splits(payload: Dict[str, Any]):
         return {
             "job_id": job_id,
             "suggested_splits": suggested,
-            "count": len(suggested)
+            "count": len(suggested),
+            "silences_found": silences_found
         }
     except Exception as e:
         logger.error(f"Error suggesting splits: {e}")
@@ -660,7 +662,7 @@ async def api_progress_sse(job_id: str, request: Request):
                 event_data["status"] = job.get("status", "running")
                 yield f"data: {json.dumps(event_data)}\n\n"
 
-                if event_data.get("stage") in ("completed", "failed"):
+                if event_data.get("stage") in ("complete", "completed", "failed"):
                     break
             except asyncio.TimeoutError:
                 # Keepalive heartbeat

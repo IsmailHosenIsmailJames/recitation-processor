@@ -512,20 +512,20 @@
             <span class="text-[11px] text-emerald-600 dark:text-emerald-400 font-medium">Recommended</span>
           </div>
 
-          <div class="grid grid-cols-2 sm:grid-cols-4 gap-2">
-            <button type="button" id="splitPreset5mBtn" class="p-2.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 hover:border-emerald-500 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 text-center transition group cursor-pointer">
+          <div class="grid grid-cols-2 sm:grid-cols-4 gap-2" role="group" aria-label="Smart split presets">
+            <button type="button" id="splitPreset5mBtn" data-split-preset="5" aria-pressed="false" class="modal-split-preset-btn p-2.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 hover:border-emerald-500 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 text-center transition group cursor-pointer">
               <div class="text-xs font-bold text-slate-900 dark:text-white group-hover:text-emerald-600 dark:group-hover:text-emerald-400">⏱️ 5 Mins</div>
               <div class="text-[10px] text-slate-500 dark:text-slate-400 mt-0.5">Short parts</div>
             </button>
-            <button type="button" id="splitPreset10mBtn" class="p-2.5 rounded-xl border-2 border-emerald-500/60 bg-emerald-50/50 dark:bg-emerald-950/40 hover:bg-emerald-100/50 text-center transition group cursor-pointer shadow-sm">
-              <div class="text-xs font-bold text-emerald-700 dark:text-emerald-300">⏱️ 10 Mins</div>
-              <div class="text-[10px] text-emerald-600 dark:text-emerald-400 mt-0.5">Optimal</div>
+            <button type="button" id="splitPreset10mBtn" data-split-preset="10" aria-pressed="false" class="modal-split-preset-btn p-2.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 hover:border-emerald-500 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 text-center transition group cursor-pointer">
+              <div class="text-xs font-bold text-slate-900 dark:text-white group-hover:text-emerald-600 dark:group-hover:text-emerald-400">⏱️ 10 Mins</div>
+              <div class="text-[10px] text-slate-500 dark:text-slate-400 mt-0.5">Optimal</div>
             </button>
-            <button type="button" id="splitPreset15mBtn" class="p-2.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 hover:border-emerald-500 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 text-center transition group cursor-pointer">
+            <button type="button" id="splitPreset15mBtn" data-split-preset="15" aria-pressed="false" class="modal-split-preset-btn p-2.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 hover:border-emerald-500 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 text-center transition group cursor-pointer">
               <div class="text-xs font-bold text-slate-900 dark:text-white group-hover:text-emerald-600 dark:group-hover:text-emerald-400">⏱️ 15 Mins</div>
               <div class="text-[10px] text-slate-500 dark:text-slate-400 mt-0.5">Fewer parts</div>
             </button>
-            <button type="button" id="splitPresetAutoWaqfBtn" class="p-2.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 hover:border-emerald-500 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 text-center transition group cursor-pointer">
+            <button type="button" id="splitPresetAutoWaqfBtn" data-split-preset="auto" aria-pressed="false" class="modal-split-preset-btn p-2.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 hover:border-emerald-500 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 text-center transition group cursor-pointer">
               <div class="text-xs font-bold text-slate-900 dark:text-white group-hover:text-emerald-600 dark:group-hover:text-emerald-400">✨ Waqf Silences</div>
               <div class="text-[10px] text-slate-500 dark:text-slate-400 mt-0.5">Auto pauses</div>
             </button>
@@ -577,25 +577,25 @@
         </div>
 
         <!-- Single Surah Header Controls & Quick Presets -->
-        <div id="singleSurahHeaderControls" class="flex flex-wrap items-center gap-2.5">
+        <div id="singleSurahHeaderControls" role="toolbar" aria-label="Waveform splitter controls" class="flex flex-wrap items-center gap-2.5">
           <!-- Quick Duration Presets -->
-          <div class="flex items-center gap-1 p-1 rounded-xl bg-slate-100 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700">
+          <div id="timelinePresetGroup" role="group" aria-label="Auto-split duration presets" class="flex items-center gap-1 p-1 rounded-xl bg-slate-100 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700">
             <span class="text-[11px] font-bold text-slate-500 dark:text-slate-400 px-1.5">Auto-Split:</span>
-            <button type="button" id="timelinePreset5mBtn" class="px-2.5 py-1 text-xs font-semibold rounded-lg hover:bg-white dark:hover:bg-slate-900 text-slate-700 dark:text-slate-200 transition cursor-pointer">5m</button>
-            <button type="button" id="timelinePreset10mBtn" class="px-2.5 py-1 text-xs font-bold rounded-lg bg-emerald-500 text-slate-950 transition cursor-pointer shadow-sm">10m</button>
-            <button type="button" id="timelinePreset15mBtn" class="px-2.5 py-1 text-xs font-semibold rounded-lg hover:bg-white dark:hover:bg-slate-900 text-slate-700 dark:text-slate-200 transition cursor-pointer">15m</button>
-            <button type="button" id="timelinePreset20mBtn" class="px-2.5 py-1 text-xs font-semibold rounded-lg hover:bg-white dark:hover:bg-slate-900 text-slate-700 dark:text-slate-200 transition cursor-pointer">20m</button>
+            <button type="button" id="timelinePreset5mBtn" data-timeline-preset="5" aria-pressed="false" class="split-preset-btn px-2.5 py-1 text-xs font-semibold rounded-lg hover:bg-white dark:hover:bg-slate-900 text-slate-700 dark:text-slate-200 transition cursor-pointer">5m</button>
+            <button type="button" id="timelinePreset10mBtn" data-timeline-preset="10" aria-pressed="false" class="split-preset-btn px-2.5 py-1 text-xs font-semibold rounded-lg hover:bg-white dark:hover:bg-slate-900 text-slate-700 dark:text-slate-200 transition cursor-pointer">10m</button>
+            <button type="button" id="timelinePreset15mBtn" data-timeline-preset="15" aria-pressed="false" class="split-preset-btn px-2.5 py-1 text-xs font-semibold rounded-lg hover:bg-white dark:hover:bg-slate-900 text-slate-700 dark:text-slate-200 transition cursor-pointer">15m</button>
+            <button type="button" id="timelinePreset20mBtn" data-timeline-preset="20" aria-pressed="false" class="split-preset-btn px-2.5 py-1 text-xs font-semibold rounded-lg hover:bg-white dark:hover:bg-slate-900 text-slate-700 dark:text-slate-200 transition cursor-pointer">20m</button>
           </div>
 
-          <button id="setRecitationStartBtn" class="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-medium bg-amber-500/10 hover:bg-amber-500/20 text-amber-700 dark:text-amber-300 border border-amber-500/30 transition-all cursor-pointer" title="Mark where recitation begins (to skip Isti'adha or intro)">
+          <button type="button" id="setRecitationStartBtn" class="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-medium bg-amber-500/10 hover:bg-amber-500/20 text-amber-700 dark:text-amber-300 border border-amber-500/30 transition-all cursor-pointer" title="Mark where recitation begins (to skip Isti'adha or intro)">
             <span>📍</span>
             <span id="recitationStartBtnText">Recitation Start (R)</span>
           </button>
-          <button id="autoSuggestBtn" class="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-medium bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-300 dark:border-slate-700 transition cursor-pointer">
+          <button type="button" id="autoSuggestBtn" class="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-medium bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-300 dark:border-slate-700 transition cursor-pointer">
             <span>✨</span>
             <span>Auto-Waqf Silences</span>
           </button>
-          <button id="addSplitBtn" class="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold bg-emerald-500 hover:bg-emerald-400 text-slate-950 shadow-md shadow-emerald-500/20 active:scale-95 transition cursor-pointer">
+          <button type="button" id="addSplitBtn" class="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold bg-emerald-500 hover:bg-emerald-400 text-slate-950 shadow-md shadow-emerald-500/20 active:scale-95 transition cursor-pointer">
             <span>✂️</span>
             <span>Split at Playhead (S)</span>
           </button>
@@ -768,7 +768,7 @@
       <!-- Action Confirmation -->
       <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pt-4 border-t border-slate-200 dark:border-slate-800">
         <div class="flex items-center gap-3">
-          <button id="resetSplitsBtn" class="text-xs text-slate-500 dark:text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 transition">
+          <button type="button" id="resetSplitsBtnBottom" class="text-xs text-slate-500 dark:text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 transition cursor-pointer">
             Clear All Split Points
           </button>
           <div id="step3ScopeSummaryBadge" class="hidden sm:inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs text-slate-700 dark:text-slate-300">

@@ -10,8 +10,9 @@ export interface WaveSurferControllerOptions {
   audioUrl: string;
   onTimeUpdate: (currentTimeSec: number, totalDurationSec: number) => void;
   onReady: (durationSec: number) => void;
-  onSplitPointsChange: (splits: number[]) => void;
+  onSplitPointsChange: (splits: number[], userInitiated?: boolean) => void;
   onSalatSegmentsChange?: (segments: RecitationSegmentConfig[]) => void;
+  onPlayStateChange?: (isPlaying: boolean) => void;
 }
 
 export type RegionsPluginInstance = ReturnType<typeof RegionsPlugin.create>;
@@ -28,17 +29,21 @@ const SEGMENT_COLORS = [
 export class WaveSurferStudioController {
   private ws: WaveSurfer;
   private wsRegions: RegionsPluginInstance;
+  private isReady: boolean = false;
+  private previewTimer: ReturnType<typeof setTimeout> | null = null;
   private activeRegionIds: string[] = [];
   private splitPoints: number[] = [];
   private recitationStartSec: number | null = null;
   private salatSegments: RecitationSegmentConfig[] = [];
   private isSalatMode: boolean = false;
-  private onSplitPointsChange: (splits: number[]) => void;
+  private onSplitPointsChange: (splits: number[], userInitiated?: boolean) => void;
   private onSalatSegmentsChange?: (segments: RecitationSegmentConfig[]) => void;
+  private onPlayStateChange?: (isPlaying: boolean) => void;
 
   constructor(options: WaveSurferControllerOptions) {
     this.onSplitPointsChange = options.onSplitPointsChange;
     this.onSalatSegmentsChange = options.onSalatSegmentsChange;
+    this.onPlayStateChange = options.onPlayStateChange;
 
     this.wsRegions = RegionsPlugin.create();
 
@@ -68,8 +73,24 @@ export class WaveSurferStudioController {
     this.ws.load(options.audioUrl);
 
     this.ws.on('ready', () => {
+      this.isReady = true;
       const dur = this.ws.getDuration();
+      if (this.isSalatMode) {
+        this.renderSalatRegions();
+      } else {
+        this.renderRegions();
+      }
       options.onReady(dur);
+    });
+
+    this.ws.on('play', () => this.onPlayStateChange?.(true));
+    this.ws.on('pause', () => {
+      this.clearPreviewTimer();
+      this.onPlayStateChange?.(false);
+    });
+    this.ws.on('finish', () => {
+      this.clearPreviewTimer();
+      this.onPlayStateChange?.(false);
     });
 
     this.ws.on('timeupdate', (cur: number) => {
@@ -93,12 +114,22 @@ export class WaveSurferStudioController {
         // Handle split points
         const idx = this.activeRegionIds.indexOf(region.id);
         if (idx !== -1) {
-          this.splitPoints[idx] = Math.round(region.start * 100) / 100;
-          this.splitPoints.sort((a, b) => a - b);
-          this.onSplitPointsChange([...this.splitPoints]);
+          const dur = this.ws.getDuration() || 0;
+          const clamped = Math.max(0.5, Math.min(Math.max(0.5, dur - 0.5), region.start));
+          this.splitPoints[idx] = Math.round(clamped * 100) / 100;
+          this.splitPoints = Array.from(new Set(this.splitPoints)).sort((a, b) => a - b);
+          this.renderRegions();
+          this.onSplitPointsChange([...this.splitPoints], true);
         }
       }
     });
+  }
+
+  private clearPreviewTimer(): void {
+    if (this.previewTimer !== null) {
+      clearTimeout(this.previewTimer);
+      this.previewTimer = null;
+    }
   }
 
   public playPause(): void {
@@ -133,32 +164,34 @@ export class WaveSurferStudioController {
   }
 
   public previewSlice(startSec: number, endSec: number): void {
+    this.clearPreviewTimer();
     this.ws.setTime(startSec);
     this.ws.play();
-    const dur = (endSec - startSec) * 1000;
-    setTimeout(() => {
+    const dur = Math.max(100, (endSec - startSec) * 1000);
+    this.previewTimer = setTimeout(() => {
+      this.previewTimer = null;
       if (this.ws.isPlaying()) {
         this.ws.pause();
       }
     }, dur);
   }
 
-  public setSplitPoints(splits: number[]): void {
-    this.splitPoints = [...splits].sort((a, b) => a - b);
+  public setSplitPoints(splits: number[], userInitiated = false): void {
+    this.splitPoints = Array.from(new Set(splits.map((s) => Math.round(s * 100) / 100))).sort((a, b) => a - b);
     this.renderRegions();
-    this.onSplitPointsChange([...this.splitPoints]);
+    this.onSplitPointsChange([...this.splitPoints], userInitiated);
   }
 
   public addSplitPoint(timeSec: number): boolean {
     const t = Math.round(timeSec * 100) / 100;
     const dur = this.ws.getDuration();
-    if (t <= 0.5 || t >= dur - 0.5) return false;
+    if (dur <= 0 || t <= 0.5 || t >= dur - 0.5) return false;
 
     if (!this.splitPoints.includes(t)) {
       this.splitPoints.push(t);
       this.splitPoints.sort((a, b) => a - b);
       this.renderRegions();
-      this.onSplitPointsChange([...this.splitPoints]);
+      this.onSplitPointsChange([...this.splitPoints], true);
       return true;
     }
     return false;
@@ -168,14 +201,14 @@ export class WaveSurferStudioController {
     if (index >= 0 && index < this.splitPoints.length) {
       this.splitPoints.splice(index, 1);
       this.renderRegions();
-      this.onSplitPointsChange([...this.splitPoints]);
+      this.onSplitPointsChange([...this.splitPoints], true);
     }
   }
 
   public resetSplits(): void {
     this.splitPoints = [];
     this.renderRegions();
-    this.onSplitPointsChange([]);
+    this.onSplitPointsChange([], true);
   }
 
   public setRecitationStart(timeSec: number | null): void {
@@ -192,6 +225,10 @@ export class WaveSurferStudioController {
   }
 
   private renderRegions(): void {
+    if (!this.isReady) return;
+    const dur = this.ws.getDuration();
+    if (!dur || dur <= 0) return;
+
     this.wsRegions.clearRegions();
     this.activeRegionIds = [];
 
@@ -199,7 +236,7 @@ export class WaveSurferStudioController {
     if (this.recitationStartSec !== null && this.recitationStartSec > 0) {
       this.wsRegions.addRegion({
         start: 0,
-        end: this.recitationStartSec,
+        end: Math.min(dur, this.recitationStartSec),
         drag: false,
         resize: false,
         color: 'rgba(245, 158, 11, 0.25)',
@@ -207,8 +244,8 @@ export class WaveSurferStudioController {
       });
     }
 
-    const dur = this.ws.getDuration() || 1;
-    const bounds = [0, ...this.splitPoints, dur];
+    const validSplits = this.splitPoints.filter((s) => s > 0.5 && s < dur - 0.5).sort((a, b) => a - b);
+    const bounds = [0, ...validSplits, dur];
     const PART_COLORS = [
       'rgba(16, 185, 129, 0.15)', // emerald
       'rgba(59, 130, 246, 0.15)', // blue
@@ -237,12 +274,12 @@ export class WaveSurferStudioController {
     }
 
     // 2. Add draggable vertical split handles at each split point
-    this.splitPoints.forEach((sp, idx) => {
-      const markerWidth = Math.max(0.2, dur * 0.003);
+    validSplits.forEach((sp, idx) => {
+      const markerWidth = Math.max(0.2, Math.min(4.0, dur * 0.002));
       const region = this.wsRegions.addRegion({
         id: `split-marker-${idx}`,
         start: sp,
-        end: sp + markerWidth,
+        end: Math.min(dur, sp + markerWidth),
         drag: true,
         resize: false,
         color: 'rgba(16, 185, 129, 0.85)',
@@ -268,10 +305,12 @@ export class WaveSurferStudioController {
   }
 
   public playSegment(startSec: number, endSec: number): void {
+    this.clearPreviewTimer();
     this.ws.setTime(startSec);
     this.ws.play();
     const durMs = Math.max(100, (endSec - startSec) * 1000);
-    setTimeout(() => {
+    this.previewTimer = setTimeout(() => {
+      this.previewTimer = null;
       if (this.ws.isPlaying()) {
         this.ws.pause();
       }
@@ -279,6 +318,10 @@ export class WaveSurferStudioController {
   }
 
   public renderSalatRegions(): void {
+    if (!this.isReady) return;
+    const dur = this.ws.getDuration();
+    if (!dur || dur <= 0) return;
+
     this.wsRegions.clearRegions();
     this.activeRegionIds = [];
 
@@ -287,8 +330,8 @@ export class WaveSurferStudioController {
       const durSec = Math.max(0, seg.end_sec - seg.start_sec).toFixed(1);
       const region = this.wsRegions.addRegion({
         id: `salat-seg-${seg.segment_id}`,
-        start: seg.start_sec,
-        end: seg.end_sec,
+        start: Math.max(0, Math.min(dur, seg.start_sec)),
+        end: Math.max(0, Math.min(dur, seg.end_sec)),
         drag: true,
         resize: true,
         color: color,
@@ -299,6 +342,8 @@ export class WaveSurferStudioController {
   }
 
   public destroy(): void {
+    this.clearPreviewTimer();
+    this.isReady = false;
     this.ws.destroy();
   }
 }

@@ -100,19 +100,216 @@ def normalize_to_16k_wav(input_path: str, output_path: str) -> str:
 
     return output_path
 
-def suggest_split_points(
+def _compute_rms_db_frames(
+    wav_path: str,
+    frame_ms: int = 50,
+    block_sec: int = 60,
+) -> Tuple[Any, float, int]:
+    """
+    Streams a WAV file in bounded-memory chunks and computes a frame-level
+    RMS dB envelope at `frame_ms` resolution.
+
+    Returns:
+        (rms_db_array, duration_sec, sr)
+    """
+    import numpy as np
+    import soundfile as sf
+
+    with sf.SoundFile(wav_path) as f:
+        sr = int(f.samplerate)
+        total_frames = len(f)
+        duration = total_frames / float(sr) if sr > 0 else 0.0
+        frame_len = max(1, int(sr * (frame_ms / 1000.0)))
+        frames_per_block = max(frame_len, (int(sr * block_sec) // frame_len) * frame_len)
+
+        db_chunks = []
+        while True:
+            block = f.read(frames_per_block, dtype="float32", always_2d=False)
+            if block is None or len(block) == 0:
+                break
+            if block.ndim > 1:
+                block = block.mean(axis=1)
+            usable = (len(block) // frame_len) * frame_len
+            if usable == 0:
+                continue
+            reshaped = block[:usable].reshape(-1, frame_len)
+            rms = np.sqrt(np.mean(reshaped * reshaped, axis=1) + 1e-12)
+            db_chunks.append(20.0 * np.log10(rms + 1e-9))
+
+        rms_db = np.concatenate(db_chunks) if db_chunks else np.array([], dtype=np.float32)
+        return rms_db, duration, sr
+
+
+def _detect_adaptive_rms_pauses(
+    rms_db: Any,
+    frame_sec: float,
+    start_sec: float = 0.0,
+    end_sec: Optional[float] = None,
+    min_pause_sec: float = 0.35,
+) -> List[Tuple[float, float, float]]:
+    """
+    Finds pause intervals (start_sec, end_sec, depth_db) using an adaptive local
+    dB threshold that works on both studio and reverberant recordings.
+    """
+    import numpy as np
+
+    if len(rms_db) == 0:
+        return []
+
+    i_s = max(0, int(start_sec / frame_sec))
+    i_e = len(rms_db) if end_sec is None else min(len(rms_db), int(end_sec / frame_sec))
+    if i_e - i_s < 10:
+        return []
+
+    win = rms_db[i_s:i_e]
+    # Smooth isolated single-frame clicks while preserving brief pauses
+    if len(win) >= 3:
+        smoothed = np.convolve(win, np.ones(3, dtype=np.float32) / 3.0, mode="same")
+    else:
+        smoothed = win
+
+    p18 = float(np.percentile(win, 18))
+    p50 = float(np.percentile(win, 50))
+    p75 = float(np.percentile(win, 75))
+    thresh = max(-52.0, min(p18, p50 - 3.5))
+    # Ensure threshold sits strictly below normal speech level
+    if thresh > p75 - 2.5:
+        thresh = p75 - 2.5
+
+    below = smoothed <= thresh
+    min_frames = max(2, int(round(min_pause_sec / frame_sec)))
+
+    pauses: List[Tuple[float, float, float]] = []
+    run_start: Optional[int] = None
+    for idx, is_low in enumerate(below):
+        if is_low and run_start is None:
+            run_start = idx
+        elif not is_low and run_start is not None:
+            if idx - run_start >= min_frames:
+                ps = (i_s + run_start) * frame_sec
+                pe = (i_s + idx) * frame_sec
+                depth = max(0.0, p75 - float(np.min(win[run_start:idx])))
+                pauses.append((ps, pe, depth))
+            run_start = None
+    if run_start is not None and (len(below) - run_start) >= min_frames:
+        ps = (i_s + run_start) * frame_sec
+        pe = (i_s + len(below)) * frame_sec
+        depth = max(0.0, p75 - float(np.min(win[run_start:])))
+        pauses.append((ps, pe, depth))
+
+    return pauses
+
+
+def _collect_vad_pauses_in_window(
+    wav_path: str,
+    win_start: float,
+    win_end: float,
+    sr: int,
+    rms_db: Any,
+    frame_sec: float,
+    min_pause_sec: float = 0.30,
+) -> List[Tuple[float, float, float]]:
+    """
+    Runs Silero VAD on a short [win_start, win_end] audio slice to identify
+    inter-speech pauses (end-of-Ayah stops) and enriches each with RMS drop depth.
+    """
+    try:
+        import numpy as np
+        import soundfile as sf
+        import torch
+
+        try:
+            from backend.pipeline import get_vad_model
+        except ImportError:
+            from pipeline import get_vad_model
+
+        vad_model, vad_utils = get_vad_model()
+        get_speech_timestamps = vad_utils["get_speech_timestamps"]
+
+        start_sample = max(0, int(win_start * sr))
+        end_sample = max(start_sample, int(win_end * sr))
+        with sf.SoundFile(wav_path) as f:
+            f.seek(start_sample)
+            audio = f.read(end_sample - start_sample, dtype="float32", always_2d=False)
+        if audio is None or len(audio) < sr:
+            return []
+        if audio.ndim > 1:
+            audio = audio.mean(axis=1)
+
+        if sr != 16000:
+            # Resample lazily only if non-16kHz wav was passed directly
+            import librosa
+            audio = librosa.resample(audio, orig_sr=sr, target_sr=16000)
+            vad_sr = 16000
+        else:
+            vad_sr = sr
+
+        audio_tensor = torch.from_numpy(audio)
+        speech_segs = get_speech_timestamps(
+            audio_tensor,
+            vad_model,
+            sampling_rate=vad_sr,
+            threshold=0.5,
+            min_silence_duration_ms=250,
+            min_speech_duration_ms=250,
+            speech_pad_ms=60,
+        )
+        if len(speech_segs) < 2:
+            return []
+
+        i_s = max(0, int(win_start / frame_sec))
+        i_e = min(len(rms_db), int(win_end / frame_sec))
+        win_rms = rms_db[i_s:i_e] if i_e > i_s else None
+        local_p50 = float(np.percentile(win_rms, 50)) if win_rms is not None and len(win_rms) else -18.0
+        local_p75 = float(np.percentile(win_rms, 75)) if win_rms is not None and len(win_rms) else -15.0
+
+        gaps: List[Tuple[float, float, float]] = []
+        for idx in range(len(speech_segs) - 1):
+            g_s = win_start + (speech_segs[idx]["end"] / float(vad_sr))
+            g_e = win_start + (speech_segs[idx + 1]["start"] / float(vad_sr))
+            if g_e - g_s < min_pause_sec:
+                continue
+            fi_s = max(0, int(g_s / frame_sec))
+            fi_e = min(len(rms_db), max(fi_s + 1, int(g_e / frame_sec)))
+            gap_slice = rms_db[fi_s:fi_e] if fi_e > fi_s else None
+            if gap_slice is not None and len(gap_slice) > 0:
+                gap_mean_db = float(np.mean(gap_slice))
+                gap_min_db = float(np.min(gap_slice))
+                # Guard against Silero VAD mistaking sustained melodious Madd vowels for pauses
+                if gap_mean_db > local_p50 - 2.5:
+                    continue
+            else:
+                gap_min_db = local_p75 - 6.0
+            depth = max(0.0, local_p75 - gap_min_db)
+            gaps.append((g_s, g_e, depth))
+        return gaps
+    except Exception as e:
+        logger.debug(f"VAD pause window fallback to RMS ({win_start:.1f}s-{win_end:.1f}s): {e}")
+        return []
+
+
+def suggest_split_points_with_silences(
     wav_path: str,
     target_part_duration_min: Optional[float] = None,
     num_parts: Optional[int] = None
-) -> List[float]:
+) -> Tuple[List[float], int]:
     """
-    Analyzes audio for silence regions and suggests split points at natural pauses.
-    Supports either target_part_duration_min (e.g. 5.0, 10.0, 15.0) or num_parts (e.g. 4, 8, 12).
-    Uses ffmpeg silencedetect filter.
+    Analyzes audio using an adaptive local RMS envelope and Silero VAD window
+    validation to propose split points cleanly inside genuine end-of-Ayah pauses.
+
+    Returns:
+        (suggested_split_points_sec, total_silences_found)
     """
-    duration = get_audio_duration_sec(wav_path)
+    frame_ms = 50
+    frame_sec = frame_ms / 1000.0
+    try:
+        rms_db, duration, sr = _compute_rms_db_frames(wav_path, frame_ms=frame_ms)
+    except Exception as e:
+        logger.warning(f"RMS frame scan failed ({e}), falling back to duration-only check.")
+        rms_db, duration, sr = None, get_audio_duration_sec(wav_path), 16000
+
     if duration <= 120.0:  # Audio <= 2 mins, no splitting needed
-        return []
+        return [], 0
 
     # Determine target interval in seconds
     if num_parts is not None and num_parts > 1:
@@ -130,59 +327,105 @@ def suggest_split_points(
         else:
             interval_sec = duration / 2.0
 
-    # Run ffmpeg silencedetect to find all pauses > 0.5s
-    cmd = [
-        "ffmpeg",
-        "-i", wav_path,
-        "-af", "silencedetect=noise=-28dB:d=0.5",
-        "-f", "null",
-        "-"
-    ]
-    res = subprocess.run(cmd, stderr=subprocess.PIPE, stdout=subprocess.DEVNULL, text=True)
-    stderr_output = res.stderr
+    # Count adaptive global silences across the full file in local chunks
+    global_pauses: List[Tuple[float, float, float]] = []
+    if rms_db is not None and len(rms_db) > 0:
+        chunk_sec = 120.0
+        cur = 0.0
+        while cur < duration:
+            nxt = min(duration, cur + chunk_sec)
+            global_pauses.extend(
+                _detect_adaptive_rms_pauses(
+                    rms_db, frame_sec, start_sec=cur, end_sec=nxt, min_pause_sec=0.40
+                )
+            )
+            cur = nxt
 
-    # Parse silence_start: X.X, silence_end: Y.Y
-    silence_starts = [float(m) for m in re.findall(r"silence_start:\s*([0-9.]+)", stderr_output)]
-    silence_ends = [float(m) for m in re.findall(r"silence_end:\s*([0-9.]+)", stderr_output)]
+    def pick_best_pause_in_window(win_s: float, win_e: float, target: float) -> Optional[float]:
+        candidates: List[Tuple[float, float, float]] = []
+        if rms_db is not None and len(rms_db) > 0:
+            vad_pauses = _collect_vad_pauses_in_window(
+                wav_path, win_s, win_e, sr, rms_db, frame_sec, min_pause_sec=0.30
+            )
+            rms_pauses = _detect_adaptive_rms_pauses(
+                rms_db, frame_sec, start_sec=win_s, end_sec=win_e, min_pause_sec=0.40
+            )
+            candidates = list(vad_pauses)
+            # Keep RMS pauses that do not already overlap a VAD pause
+            for rs, re_, rdepth in rms_pauses:
+                overlaps = any(not (re_ < vs or rs > ve) for vs, ve, _ in vad_pauses)
+                if not overlaps:
+                    candidates.append((rs, re_, rdepth))
+        if not candidates:
+            return None
 
-    # Pair them into silence midpoint intervals
-    silence_points = []
-    for s, e in zip(silence_starts, silence_ends):
-        if e > s:
-            silence_points.append((s + e) / 2.0)
-        else:
-            silence_points.append(s)
+        best_split = None
+        best_score = -1e9
+        for ps, pe, depth in candidates:
+            dur_p = pe - ps
+            if dur_p < 0.30:
+                continue
+            split_t = ps + min(0.35, dur_p * 0.5)
+            waqf_bonus = 15.0 if dur_p >= 0.75 else 0.0
+            score = (
+                min(dur_p, 2.5) * 25.0
+                + waqf_bonus
+                + min(depth, 20.0) * 1.2
+                - abs(split_t - target) * 0.25
+            )
+            if score > best_score:
+                best_score = score
+                best_split = split_t
+        return best_split
 
-    # For each interval multiple, find the closest silence point
-    splits = []
+    splits: List[float] = []
     target_time = interval_sec
-    min_tail_sec = max(90.0, interval_sec * 0.4)
+    min_tail_sec = max(60.0, min(90.0, interval_sec * 0.25))
 
     while target_time < (duration - min_tail_sec):
-        # Search candidate silences within [target_time - 90s, target_time + 90s]
-        candidates = [p for p in silence_points if abs(p - target_time) <= 90.0]
-        if candidates:
-            best = min(candidates, key=lambda x: abs(x - target_time))
+        search_r = min(90.0, interval_sec * 0.45) if interval_sec < 240.0 else 90.0
+        win_s = max(5.0, target_time - search_r)
+        win_e = min(duration - 5.0, target_time + search_r)
+        best = pick_best_pause_in_window(win_s, win_e, target_time)
+
+        if best is None:
+            wider_r = min(135.0, interval_sec * 0.65)
+            w_s = max(5.0, target_time - wider_r)
+            w_e = min(duration - 5.0, target_time + wider_r)
+            best = pick_best_pause_in_window(w_s, w_e, target_time)
+
+        if best is not None:
             splits.append(round(best, 2))
             target_time = best + interval_sec
         else:
-            wider = [p for p in silence_points if abs(p - target_time) <= 180.0]
-            if wider:
-                best = min(wider, key=lambda x: abs(x - target_time))
-                splits.append(round(best, 2))
-                target_time = best + interval_sec
-            else:
-                splits.append(round(target_time, 2))
-                target_time += interval_sec
+            splits.append(round(target_time, 2))
+            target_time += interval_sec
 
     # Deduplicate and ensure boundaries are well-spaced
-    final_splits = []
-    for s in sorted(list(set(splits))):
-        if s > 30.0 and s < (duration - 60.0):
+    final_splits: List[float] = []
+    for s in sorted(set(splits)):
+        if 30.0 < s < (duration - 60.0):
             if not final_splits or (s - final_splits[-1] >= 60.0):
                 final_splits.append(s)
 
-    return final_splits
+    return final_splits, len(global_pauses)
+
+
+def suggest_split_points(
+    wav_path: str,
+    target_part_duration_min: Optional[float] = None,
+    num_parts: Optional[int] = None
+) -> List[float]:
+    """
+    Analyzes audio for silence regions and suggests split points at natural pauses.
+    Supports either target_part_duration_min (e.g. 5.0, 10.0, 15.0) or num_parts (e.g. 4, 8, 12).
+    """
+    splits, _ = suggest_split_points_with_silences(
+        wav_path,
+        target_part_duration_min=target_part_duration_min,
+        num_parts=num_parts,
+    )
+    return splits
 
 def slice_audio_into_parts(
     normalized_wav_path: str,
