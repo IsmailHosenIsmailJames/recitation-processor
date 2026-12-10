@@ -157,7 +157,7 @@
           <div class="text-sm font-bold text-slate-900 dark:text-white mt-0.5" id="activeModeTitle">📿 Single Surah Continuous Recitation</div>
           <p class="text-xs text-slate-500 dark:text-slate-400 mt-0.5" id="activeModeDescription">Align an entire Surah or selected Ayah range from one continuous recording.</p>
         </div>
-        <div class="inline-flex rounded-xl p-1 bg-slate-200/80 dark:bg-slate-900 border border-slate-300 dark:border-slate-800 text-xs shadow-inner">
+        <div class="inline-flex flex-wrap rounded-xl p-1 bg-slate-200/80 dark:bg-slate-900 border border-slate-300 dark:border-slate-800 text-xs shadow-inner">
           <button type="button" id="modeSingleBtn" class="px-3.5 py-1.5 rounded-lg font-bold text-slate-950 bg-emerald-400 transition flex items-center gap-1.5 shadow-sm">
             <span>📿</span>
             <span>Single Surah</span>
@@ -166,6 +166,21 @@
             <span>🕌</span>
             <span>Salat Jama'ah (Mosque)</span>
           </button>
+          <button type="button" id="modeAutoBtn" class="px-3.5 py-1.5 rounded-lg font-medium text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white transition flex items-center gap-1.5" title="Automatically detect Surah, Ayah range, and multi-Surah Jumu'ah cut segments">
+            <span>✨</span>
+            <span>Auto-Detect (AI)</span>
+          </button>
+        </div>
+      </div>
+
+      <!-- Auto-Detect Mode Explainer Banner -->
+      <div id="autoModeBanner" class="hidden p-4 rounded-xl bg-teal-500/10 border border-teal-500/25 text-teal-800 dark:text-teal-300 text-xs flex items-start gap-3 mb-6">
+        <span class="text-xl">✨</span>
+        <div>
+          <div class="font-bold text-sm text-teal-700 dark:text-teal-300">Smart AI Surah & Ayah Range Auto-Detection</div>
+          <div class="text-slate-600 dark:text-slate-300 mt-1 leading-relaxed">
+            Upload any Quran audio or video without knowing the Surah or Ayahs — works for <strong>single continuous recitations</strong>, <strong>partial Ayah ranges</strong>, and <strong>edited Jumu'ah / Salat Jama'ah clips</strong> with jump cuts across different Surahs (e.g. Surah Yusuf 61–67 followed by Surah Yunus 10–20).
+          </div>
         </div>
       </div>
 
@@ -567,6 +582,35 @@
     </div>
 
 
+    <!-- Auto-Detect Progress Modal -->
+    <div id="autoDetectModal" class="hidden fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 dark:bg-slate-950/80 backdrop-blur-sm animate-fade-in">
+      <div class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl max-w-lg w-full p-6 sm:p-8 shadow-2xl space-y-5">
+        <div class="flex items-center gap-3">
+          <div class="w-12 h-12 rounded-2xl bg-teal-500/15 text-teal-600 dark:text-teal-400 border border-teal-500/25 flex items-center justify-center text-2xl animate-pulse">
+            ✨
+          </div>
+          <div>
+            <span class="text-xs font-semibold uppercase tracking-wider text-teal-600 dark:text-teal-400">114-Surah AI Scanner</span>
+            <h3 class="text-lg font-bold text-slate-900 dark:text-white">Detecting Surah(s) & Ayah Ranges</h3>
+          </div>
+        </div>
+
+        <p class="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+          Transcribing speech regions via Silero VAD + Tarteel Whisper and matching across all 6,236 canonical Ayahs (including jump cuts & Rak'ah transitions).
+        </p>
+
+        <div class="space-y-2">
+          <div class="flex items-center justify-between text-xs font-mono">
+            <span id="autoDetectModalStatus" class="text-slate-700 dark:text-slate-200 truncate pr-2">Initializing Quran index...</span>
+            <span id="autoDetectModalPercent" class="font-bold text-teal-600 dark:text-teal-400">0%</span>
+          </div>
+          <div class="w-full h-3 bg-slate-100 dark:bg-slate-950 rounded-full overflow-hidden p-0.5 border border-slate-200 dark:border-slate-800">
+            <div id="autoDetectModalBar" class="h-full bg-gradient-to-r from-teal-500 via-emerald-400 to-green-300 rounded-full transition-all duration-300 w-0"></div>
+          </div>
+        </div>
+      </div>
+    </div>
+
     <!-- Step 3: Interactive Audio Playback & Waveform Splitter Studio -->
     <section id="step3Section" class="hidden bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 sm:p-8 shadow-sm dark:shadow-xl space-y-6 transition-colors duration-200">
       <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-slate-200 dark:border-slate-800 pb-5">
@@ -595,6 +639,10 @@
             <span>✨</span>
             <span>Auto-Waqf Silences</span>
           </button>
+          <button type="button" id="autoDetectStep3SingleBtn" class="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold bg-teal-500/15 hover:bg-teal-500/25 text-teal-700 dark:text-teal-300 border border-teal-500/30 transition cursor-pointer" title="Automatically detect Surah, Ayah range, or multi-Surah segments on this audio">
+            <span>🔎</span>
+            <span>AI Auto-Detect</span>
+          </button>
           <button type="button" id="addSplitBtn" class="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold bg-emerald-500 hover:bg-emerald-400 text-slate-950 shadow-md shadow-emerald-500/20 active:scale-95 transition cursor-pointer">
             <span>✂️</span>
             <span>Split at Playhead (S)</span>
@@ -606,7 +654,11 @@
         </div>
 
         <!-- Salat Jama'ah Header Controls -->
-        <div id="salatHeaderControls" class="hidden flex items-center gap-3">
+        <div id="salatHeaderControls" class="hidden flex flex-wrap items-center gap-2.5">
+          <button type="button" id="autoDetectStep3SalatBtn" class="inline-flex items-center gap-2 px-3.5 py-2.5 rounded-xl text-xs font-semibold bg-teal-500/15 hover:bg-teal-500/25 text-teal-700 dark:text-teal-300 border border-teal-500/30 transition-all cursor-pointer" title="Automatically detect Surahs, Ayah ranges, and cut timestamps across the recording">
+            <span>✨</span>
+            <span>AI Auto-Detect Segments</span>
+          </button>
           <button type="button" id="addSalatSegmentFromCurrentBtn" class="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-semibold bg-emerald-500 hover:bg-emerald-400 text-slate-950 shadow-md shadow-emerald-500/20 active:scale-95 transition-all cursor-pointer">
             <span>➕</span>
             <span>Add Segment at Current Time</span>
@@ -618,6 +670,23 @@
           <span>🔄</span>
           <span class="hidden sm:inline">Reset</span>
         </button>
+      </div>
+
+      <!-- AI Auto-Detection Result Banner (Visible after AI auto-detection) -->
+      <div id="autoDetectSummaryBanner" class="hidden p-4 rounded-xl bg-teal-500/10 border border-teal-500/30 space-y-2.5">
+        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div class="flex items-center gap-2 text-xs font-bold text-teal-800 dark:text-teal-300">
+            <span>✨</span>
+            <span id="autoDetectSummaryTitle">AI Auto-Detection Complete</span>
+          </div>
+          <div class="flex items-center gap-2">
+            <button type="button" id="dismissAutoDetectBannerBtn" class="text-[11px] text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 px-2 py-1 rounded">Dismiss</button>
+          </div>
+        </div>
+        <div id="autoDetectChipsContainer" class="flex flex-wrap gap-2"></div>
+        <p class="text-[11px] text-slate-600 dark:text-slate-400">
+          Review the detected Surah(s), Ayah range(s), and timestamps below, adjust anything if needed, then click <strong>Confirm Parts & Start AI Alignment</strong>.
+        </p>
       </div>
 
       <!-- WaveSurfer Player Container -->

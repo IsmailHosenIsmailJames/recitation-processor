@@ -203,10 +203,38 @@ def _load_cache() -> Dict[str, Any]:
                 logger.warning(f"Error reading cache file {path}: {e}")
     return {}
 
+_ALL_SURAHS_MEM_CACHE: Optional[Dict[int, Dict[str, Any]]] = None
+
 def _save_cache(cache_data: Dict[str, Any]):
     os.makedirs(CACHE_DIR, exist_ok=True)
     with open(CACHE_FILE, "w", encoding="utf-8") as f:
         json.dump(cache_data, f, ensure_ascii=False, indent=2)
+
+def _build_surah_obj(surah_number: int, data: Dict[str, Any]) -> Dict[str, Any]:
+    ayahs = []
+    basmala_prefix = "بِسْمِ ٱللَّهِ ٱلرَّحْمَٰنِ ٱلرَّحِيمِ"
+    for ayah in data.get("ayahs", []):
+        num = ayah.get("numberInSurah")
+        raw_text = ayah.get("text", "").strip().replace("\ufeff", "")
+        # For Surahs other than Al-Faatiha (1), the API prepends Basmala to Ayah 1.
+        # Strip it so Ayah 1 contains the true canonical Ayah text (e.g. "الٓمٓ" for Surah 2).
+        if surah_number > 1 and num == 1 and raw_text.startswith(basmala_prefix):
+            raw_text = raw_text[len(basmala_prefix):].strip()
+
+        ayahs.append({
+            "number_in_surah": num,
+            "text_uthmani": raw_text,
+            "normalized_text": normalize_arabic(raw_text),
+            "words": tokenize_uthmani_words(raw_text)
+        })
+
+    return {
+        "surah_number": data.get("number", surah_number),
+        "surah_name_ar": data.get("name", ""),
+        "surah_name_en": data.get("englishName", ""),
+        "ayah_count": len(ayahs),
+        "ayahs": ayahs
+    }
 
 def fetch_surah_from_api(surah_number: int) -> Dict[str, Any]:
     """
@@ -221,33 +249,7 @@ def fetch_surah_from_api(surah_number: int) -> Dict[str, Any]:
     if payload.get("code") != 200 or "data" not in payload:
         raise ValueError(f"Invalid API response for Surah {surah_number}: {payload}")
 
-    data = payload["data"]
-    ayahs = []
-    basmala_prefix = "بِسْمِ ٱللَّهِ ٱلرَّحْمَٰنِ ٱلرَّحِيمِ"
-    for ayah in data.get("ayahs", []):
-        num = ayah.get("numberInSurah")
-        raw_text = ayah.get("text", "").strip().replace("\ufeff", "")
-        # For Surahs other than Al-Faatiha (1), the API prepends Basmala to Ayah 1.
-        # Strip it so Ayah 1 contains the true canonical Ayah text (e.g. "الٓمٓ" for Surah 2).
-        if surah_number > 1 and num == 1 and raw_text.startswith(basmala_prefix):
-            raw_text = raw_text[len(basmala_prefix):].strip()
-
-        # Preserve canonical Uthmani text with Tashkeel
-        ayahs.append({
-            "number_in_surah": num,
-            "text_uthmani": raw_text,
-            "normalized_text": normalize_arabic(raw_text),
-            "words": tokenize_uthmani_words(raw_text)
-        })
-
-    surah_obj = {
-        "surah_number": data.get("number", surah_number),
-        "surah_name_ar": data.get("name", ""),
-        "surah_name_en": data.get("englishName", ""),
-        "ayah_count": len(ayahs),
-        "ayahs": ayahs
-    }
-    return surah_obj
+    return _build_surah_obj(surah_number, payload["data"])
 
 def get_surah_data(surah_number: int) -> Dict[str, Any]:
     """
@@ -255,6 +257,9 @@ def get_surah_data(surah_number: int) -> Dict[str, Any]:
     """
     if not (1 <= surah_number <= 114):
         raise ValueError(f"Surah number must be between 1 and 114, got {surah_number}")
+
+    if _ALL_SURAHS_MEM_CACHE and surah_number in _ALL_SURAHS_MEM_CACHE:
+        return _ALL_SURAHS_MEM_CACHE[surah_number]
 
     cache = _load_cache()
     key = str(surah_number)
@@ -271,9 +276,62 @@ def get_surah_data(surah_number: int) -> Dict[str, Any]:
     _save_cache(cache)
     return surah_obj
 
+def ensure_full_quran_cache() -> Dict[int, Dict[str, Any]]:
+    """
+    Ensures all 114 Surahs are cached locally in quran_uthmani_cache.json
+    and returns a dict mapping surah_number (1..114) -> surah_obj.
+    """
+    global _ALL_SURAHS_MEM_CACHE
+    if _ALL_SURAHS_MEM_CACHE is not None and len(_ALL_SURAHS_MEM_CACHE) == 114:
+        return _ALL_SURAHS_MEM_CACHE
+
+    cache = _load_cache()
+    missing = [s for s in range(1, 115) if str(s) not in cache]
+
+    if missing:
+        logger.info(f"Caching full Quran ({len(missing)} missing Surahs) from Al-Quran Cloud API...")
+        fetched_bulk = False
+        if len(missing) > 5:
+            try:
+                url = "https://api.alquran.cloud/v1/quran/quran-uthmani"
+                resp = requests.get(url, timeout=30)
+                resp.raise_for_status()
+                payload = resp.json()
+                surahs_raw = payload.get("data", {}).get("surahs", [])
+                if payload.get("code") == 200 and len(surahs_raw) == 114:
+                    for s_raw in surahs_raw:
+                        s_num = int(s_raw.get("number", 0))
+                        if 1 <= s_num <= 114 and str(s_num) not in cache:
+                            cache[str(s_num)] = _build_surah_obj(s_num, s_raw)
+                    fetched_bulk = True
+            except Exception as e:
+                logger.warning(f"Bulk Quran fetch failed ({e}); falling back to per-Surah fetch.")
+
+        if not fetched_bulk:
+            for s_num in missing:
+                if str(s_num) not in cache:
+                    cache[str(s_num)] = fetch_surah_from_api(s_num)
+
+        _save_cache(cache)
+        logger.info("Full 114-Surah Uthmani cache saved locally.")
+
+    result: Dict[int, Dict[str, Any]] = {}
+    for s_num in range(1, 115):
+        surah_obj = cache[str(s_num)]
+        for a in surah_obj.get("ayahs", []):
+            if "text_uthmani" in a:
+                a["words"] = tokenize_uthmani_words(a["text_uthmani"])
+        result[s_num] = surah_obj
+
+    _ALL_SURAHS_MEM_CACHE = result
+    return result
+
+def get_all_surahs_data() -> Dict[int, Dict[str, Any]]:
+    """Returns canonical data for all 114 Surahs."""
+    return ensure_full_quran_cache()
+
 def ensure_quran_cache():
     """Pre-caches common or all Surahs if possible."""
     os.makedirs(CACHE_DIR, exist_ok=True)
-    # Test fetch Surah 1 and 112 as sanity check
     for s in [1, 112]:
         get_surah_data(s)

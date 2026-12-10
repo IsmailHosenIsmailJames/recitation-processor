@@ -1925,6 +1925,7 @@ def run_alignment_pipeline(
 
     aligned_ayahs_output = []
     rms_db_25ms = _compute_rms_db_25ms(audio_np, sr)
+    last_claimed_t = -1
     for idx, a in enumerate(canonical_ayahs):
         a_num = a["number_in_surah"]
         exp_words = a["words"]
@@ -1937,18 +1938,18 @@ def run_alignment_pipeline(
         )
 
         # Extract transcribed slice for this Ayah to detect repeated words (waqf & ibtida')
-        prev_max_t = -1
+        prev_max_t = last_claimed_t
         for prev_idx in range(idx - 1, -1, -1):
             prev_a_num = canonical_ayahs[prev_idx]["number_in_surah"]
             if ayah_matched_t.get(prev_a_num):
-                prev_max_t = max(ayah_matched_t[prev_a_num])
+                prev_max_t = max(prev_max_t, max(ayah_matched_t[prev_a_num]))
                 break
 
         next_min_t = len(all_transcribed_words)
         for next_idx in range(idx + 1, len(canonical_ayahs)):
             next_a_num = canonical_ayahs[next_idx]["number_in_surah"]
             if ayah_matched_t.get(next_a_num):
-                next_min_t = min(ayah_matched_t[next_a_num])
+                next_min_t = min(next_min_t, min(ayah_matched_t[next_a_num]))
                 break
 
         t_list = ayah_matched_t.get(a_num, [])
@@ -1956,23 +1957,41 @@ def run_alignment_pipeline(
             min_t = min(t_list)
             max_t = max(t_list)
 
-            canon_norms = set(normalize_arabic(w) for w in exp_words)
+            canon_norms = set(normalize_arabic(w) for w in exp_words if normalize_arabic(w))
+
+            def _matches_ayah_vocab(w_idx: int) -> bool:
+                cand_norm = normalize_arabic(all_transcribed_words[w_idx]["word"])
+                return bool(cand_norm and any(cand_norm == cn or fuzz.ratio(cand_norm, cn) >= 70 for cn in canon_norms))
+
+            # Walk backward from min_t, allowing up to 3 noisy ASR tokens to bridge
+            # an opening repetition (e.g. Waqf & Ibtida' across noisy chunk boundaries).
             start_t = min_t
-            while start_t > prev_max_t + 1:
-                cand_norm = normalize_arabic(all_transcribed_words[start_t - 1]["word"])
-                if cand_norm and any(cand_norm == cn or fuzz.ratio(cand_norm, cn) >= 70 for cn in canon_norms):
-                    start_t -= 1
+            probe = min_t - 1
+            noise_run = 0
+            while probe > prev_max_t:
+                if _matches_ayah_vocab(probe):
+                    start_t = probe
+                    noise_run = 0
                 else:
-                    break
+                    noise_run += 1
+                    if noise_run > 3:
+                        break
+                probe -= 1
 
             end_t = max_t
-            while end_t < next_min_t - 1:
-                cand_norm = normalize_arabic(all_transcribed_words[end_t + 1]["word"])
-                if cand_norm and any(cand_norm == cn or fuzz.ratio(cand_norm, cn) >= 70 for cn in canon_norms):
-                    end_t += 1
+            probe = max_t + 1
+            noise_run = 0
+            while probe < next_min_t:
+                if _matches_ayah_vocab(probe):
+                    end_t = probe
+                    noise_run = 0
                 else:
-                    break
+                    noise_run += 1
+                    if noise_run > 2:
+                        break
+                probe += 1
 
+            last_claimed_t = max(last_claimed_t, end_t)
             slice_transcribed = all_transcribed_words[start_t : end_t + 1]
         else:
             slice_transcribed = []

@@ -32,6 +32,7 @@ from backend.pipeline import (
     get_models_info,
     invalidate_model_cache
 )
+from backend.auto_detect import detect_recitation_segments
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
 logger = logging.getLogger("recitation_processor")
@@ -135,6 +136,10 @@ class MultiSegmentAlignRequest(BaseModel):
     job_id: str
     mode: str = "salat_jammat"
     segments: List[RecitationSegment]
+    model_choice: Optional[str] = None
+
+class AutoDetectRequest(BaseModel):
+    job_id: str
     model_choice: Optional[str] = None
 
 class HardwareConfigPayload(BaseModel):
@@ -313,7 +318,9 @@ def api_get_job(job_id: str):
         "has_result": bool(job.get("result")),
         "mode": job.get("mode", "single"),
         "split_points": job.get("split_points", []),
-        "salat_segments": job.get("salat_segments", job.get("segments", []))
+        "salat_segments": job.get("salat_segments", job.get("segments", [])),
+        "auto_detect_status": job.get("auto_detect_status"),
+        "auto_detect_result": job.get("auto_detect_result")
     }
 
 @app.post("/api/job/{job_id}/save-state")
@@ -635,6 +642,127 @@ def api_start_multi_align(req: MultiSegmentAlignRequest, background_tasks: Backg
         "model_choice": model_choice
     }
 
+def _run_auto_detect_task(
+    job_id: str,
+    model_choice: Optional[str] = None
+):
+    """Background worker for automatic Surah, Ayah range, and multi-segment detection."""
+    job = ensure_job(job_id)
+    if not job:
+        return
+
+    queue: asyncio.Queue = job["events"]
+    loop = asyncio.new_event_loop()
+    asyncio.set_event_loop(loop)
+
+    def progress_callback(info: Dict[str, Any]):
+        job["stage"] = info.get("stage", "auto_detecting")
+        job["progress"] = info.get("percent", 0)
+        job["message"] = info.get("message", "")
+        if queue is not None:
+            loop.run_until_complete(queue.put(info))
+
+    try:
+        normalized_wav = job["normalized_wav"]
+        chosen_model = model_choice or job.get("model_choice") or get_default_model_choice()
+        job["model_choice"] = chosen_model
+
+        detect_res = detect_recitation_segments(
+            normalized_wav_path=normalized_wav,
+            model_choice=chosen_model,
+            progress_callback=progress_callback,
+        )
+        job["auto_detect_result"] = detect_res
+        job["auto_detect_status"] = "completed"
+        job["status"] = "ready_for_splitting"
+        job["stage"] = "auto_detect_done"
+        job["progress"] = 100
+        job["message"] = detect_res.get("summary", "Auto-detection finished.")
+
+        segs = detect_res.get("segments") or []
+        if len(segs) == 1:
+            s0 = segs[0]
+            job["mode"] = "single"
+            job["surah_number"] = s0["surah_number"]
+            job["start_ayah"] = s0["start_ayah"]
+            job["end_ayah"] = s0["end_ayah"]
+            job["has_istiadha"] = s0["has_istiadha"]
+            job["has_basmala"] = s0["has_basmala"]
+        elif len(segs) > 1:
+            job["mode"] = "salat_jammat"
+            job["salat_segments"] = segs
+
+        save_job_meta(job)
+        if queue is not None:
+            loop.run_until_complete(queue.put({
+                "stage": "auto_detect_done",
+                "percent": 100,
+                "message": job["message"],
+                "auto_detect_result": detect_res
+            }))
+    except Exception as e:
+        logger.error(f"Auto-detect job {job_id} failed: {e}", exc_info=True)
+        job["auto_detect_status"] = "failed"
+        job["auto_detect_error"] = str(e)
+        job["stage"] = "failed"
+        job["message"] = f"Auto-detection error: {e}"
+        save_job_meta(job)
+        if queue is not None:
+            loop.run_until_complete(queue.put({"stage": "failed", "percent": job.get("progress", 0), "message": str(e)}))
+    finally:
+        loop.close()
+
+@app.post("/api/auto-detect")
+def api_start_auto_detect(req: AutoDetectRequest, background_tasks: BackgroundTasks):
+    """
+    Runs automatic Surah & Ayah-range detection (including multi-segment Jumu'ah cuts)
+    in the background and streams progress via /api/progress/{job_id}.
+    """
+    job_id = req.job_id
+    job = ensure_job(job_id)
+
+    job["auto_detect_status"] = "processing"
+    job["auto_detect_error"] = None
+    job["auto_detect_result"] = None
+    job["progress"] = 0
+    job["stage"] = "auto_detect_init"
+    job["message"] = "Starting automatic Quran Surah & Ayah detection..."
+    chosen_model = req.model_choice or job.get("model_choice") or get_default_model_choice()
+    job["model_choice"] = chosen_model
+    # Drain stale events from queue before starting
+    q: asyncio.Queue = job["events"]
+    while not q.empty():
+        try:
+            q.get_nowait()
+        except asyncio.QueueEmpty:
+            break
+    save_job_meta(job)
+
+    background_tasks.add_task(_run_auto_detect_task, job_id, chosen_model)
+    return {
+        "status": "started",
+        "job_id": job_id,
+        "model_choice": chosen_model
+    }
+
+@app.get("/api/auto-detect/{job_id}")
+def api_get_auto_detect(job_id: str):
+    """Polls the result of an automatic Surah/Ayah detection job."""
+    job = ensure_job(job_id)
+    st = job.get("auto_detect_status")
+    if st == "failed":
+        raise HTTPException(status_code=500, detail=job.get("auto_detect_error") or "Auto-detection failed")
+    if st != "completed" or not job.get("auto_detect_result"):
+        return JSONResponse(
+            status_code=202,
+            content={
+                "status": st or "idle",
+                "progress": job.get("progress", 0),
+                "message": job.get("message", "")
+            }
+        )
+    return job["auto_detect_result"]
+
 @app.get("/api/progress/{job_id}")
 async def api_progress_sse(job_id: str, request: Request):
     """
@@ -663,7 +791,7 @@ async def api_progress_sse(job_id: str, request: Request):
                 event_data["status"] = job.get("status", "running")
                 yield f"data: {json.dumps(event_data)}\n\n"
 
-                if event_data.get("stage") in ("complete", "completed", "failed"):
+                if event_data.get("stage") in ("complete", "completed", "auto_detect_done", "failed"):
                     break
             except asyncio.TimeoutError:
                 # Keepalive heartbeat

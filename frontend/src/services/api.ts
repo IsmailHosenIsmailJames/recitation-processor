@@ -6,7 +6,8 @@ import {
   SuggestSplitsResponse,
   AlignRequestPayload,
   MultiSegmentAlignRequestPayload,
-  ProgressEventPayload
+  ProgressEventPayload,
+  AutoDetectResponse
 } from '../types/api.ts';
 import { SurahMeta, AlignmentResult } from '../types/quran.ts';
 
@@ -179,6 +180,46 @@ export async function startMultiAlignment(payload: MultiSegmentAlignRequestPaylo
     const err = await res.json().catch(() => ({}));
     throw new Error(err.detail || 'Salat multi-segment alignment start failed');
   }
+}
+
+export async function runAutoDetect(
+  jobId: string,
+  modelChoice?: string,
+  onProgress?: (info: { progress: number; message: string }) => void
+): Promise<AutoDetectResponse> {
+  const startRes = await fetch(apiUrl('/api/auto-detect'), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ job_id: jobId, model_choice: modelChoice })
+  });
+
+  if (!startRes.ok) {
+    const err = await startRes.json().catch(() => ({}));
+    throw new Error(err.detail || 'Failed to start AI auto-detection');
+  }
+
+  for (let attempt = 0; attempt < 900; attempt++) {
+    await new Promise(r => setTimeout(r, 800));
+    const pollRes = await fetch(apiUrl(`/api/auto-detect/${jobId}`));
+    if (!pollRes.ok && pollRes.status !== 202) {
+      const err = await pollRes.json().catch(() => ({}));
+      throw new Error(err.detail || 'AI auto-detection failed');
+    }
+    const data = await pollRes.json();
+    if (pollRes.status === 202 || data.status === 'processing' || data.status === 'idle') {
+      if (onProgress) {
+        onProgress({
+          progress: typeof data.progress === 'number' ? data.progress : 10,
+          message: data.message || 'Scanning recitation...'
+        });
+      }
+      continue;
+    }
+    if (data && Array.isArray(data.segments)) {
+      return data as AutoDetectResponse;
+    }
+  }
+  throw new Error('AI auto-detection timed out');
 }
 
 export async function fetchAlignmentResult(jobId: string, maxAttempts = 30): Promise<AlignmentResult> {

@@ -105,6 +105,23 @@ export interface RecitationSegmentConfig {
   has_basmala: boolean;
 }
 
+export interface AutoDetectedSegment extends RecitationSegmentConfig {
+  surah_name_ar: string;
+  surah_name_en: string;
+  confidence: number;
+  matched_words: number;
+}
+
+export interface AutoDetectResponse {
+  recommended_mode: 'single' | 'salat_jammat';
+  segments_count: number;
+  segments: AutoDetectedSegment[];
+  duration_sec: number;
+  transcribed_words_count: number;
+  summary: string;
+  model_choice: string;
+}
+
 export interface MultiSegmentAlignRequestPayload {
   job_id: string;
   mode: 'salat_jammat';
@@ -129,6 +146,8 @@ export interface StudioState {
   jobId: string | null;
   filename?: string | null;
   mode: 'single' | 'salat_jammat';
+  autoDetectMode?: boolean;
+  autoDetectResult?: AutoDetectResponse | null;
   surahNumber: number;
   startAyah: number;
   endAyah: number;

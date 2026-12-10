@@ -5,7 +5,7 @@
 
 import { SurahMeta, AlignmentResult } from './types/quran.ts';
 import { SURAH_CATALOG } from './data/surahs.ts';
-import { StudioState, HardwareInfo, ModelsResponse, SavedStudioSession } from './types/api.ts';
+import { StudioState, HardwareInfo, ModelsResponse, SavedStudioSession, AutoDetectResponse } from './types/api.ts';
 import {
   fetchHealth,
   fetchHardware,
@@ -16,6 +16,7 @@ import {
   fetchSuggestedSplits,
   startAlignment,
   startMultiAlignment,
+  runAutoDetect,
   fetchAlignmentResult,
   subscribeToProgress,
   fetchJobInfo,
@@ -53,6 +54,8 @@ document.addEventListener('DOMContentLoaded', async () => {
     jobId: null,
     filename: null,
     mode: 'single',
+    autoDetectMode: false,
+    autoDetectResult: null,
     surahNumber: 1,
     startAyah: 1,
     endAyah: 7,
@@ -221,14 +224,28 @@ document.addEventListener('DOMContentLoaded', async () => {
   const hardwareAccText = document.getElementById('hardwareAccText') as HTMLElement | null;
   const step3ModelBadge = document.getElementById('step3ModelBadge') as HTMLElement | null;
 
-  // DOM Elements - Mode Switcher (Single Surah vs Salat Jama'ah)
+  // DOM Elements - Mode Switcher (Single Surah vs Salat Jama'ah vs Auto-Detect)
   const modeSingleBtn = document.getElementById('modeSingleBtn') as HTMLButtonElement | null;
   const modeSalatBtn = document.getElementById('modeSalatBtn') as HTMLButtonElement | null;
+  const modeAutoBtn = document.getElementById('modeAutoBtn') as HTMLButtonElement | null;
   const activeModeTitle = document.getElementById('activeModeTitle') as HTMLElement | null;
   const activeModeDescription = document.getElementById('activeModeDescription') as HTMLElement | null;
   const salatModeBanner = document.getElementById('salatModeBanner') as HTMLElement | null;
+  const autoModeBanner = document.getElementById('autoModeBanner') as HTMLElement | null;
   const singleSurahSelectorCard = document.getElementById('singleSurahSelectorCard') as HTMLElement | null;
   const singleSurahOptionsContainer = document.getElementById('singleSurahOptionsContainer') as HTMLElement | null;
+
+  // Auto-Detect Modal & Step 3 Controls
+  const autoDetectModal = document.getElementById('autoDetectModal') as HTMLElement | null;
+  const autoDetectModalStatus = document.getElementById('autoDetectModalStatus') as HTMLElement | null;
+  const autoDetectModalPercent = document.getElementById('autoDetectModalPercent') as HTMLElement | null;
+  const autoDetectModalBar = document.getElementById('autoDetectModalBar') as HTMLElement | null;
+  const autoDetectStep3SingleBtn = document.getElementById('autoDetectStep3SingleBtn') as HTMLButtonElement | null;
+  const autoDetectStep3SalatBtn = document.getElementById('autoDetectStep3SalatBtn') as HTMLButtonElement | null;
+  const autoDetectSummaryBanner = document.getElementById('autoDetectSummaryBanner') as HTMLElement | null;
+  const autoDetectSummaryTitle = document.getElementById('autoDetectSummaryTitle') as HTMLElement | null;
+  const autoDetectChipsContainer = document.getElementById('autoDetectChipsContainer') as HTMLElement | null;
+  const dismissAutoDetectBannerBtn = document.getElementById('dismissAutoDetectBannerBtn') as HTMLButtonElement | null;
 
   // DOM Elements - Upload Form
   const uploadForm = document.getElementById('uploadForm') as HTMLFormElement;
@@ -1087,23 +1104,39 @@ document.addEventListener('DOMContentLoaded', async () => {
   });
 
   // Recitation Mode Switcher
-  function setWorkflowMode(mode: 'single' | 'salat_jammat', save = true): void {
+  const inactiveModeBtnClass = 'px-3.5 py-1.5 rounded-lg font-medium text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white transition flex items-center gap-1.5';
+  const activeModeBtnClass = 'px-3.5 py-1.5 rounded-lg font-bold text-slate-950 bg-emerald-400 transition flex items-center gap-1.5 shadow-sm';
+  const activeAutoBtnClass = 'px-3.5 py-1.5 rounded-lg font-bold text-slate-950 bg-teal-400 transition flex items-center gap-1.5 shadow-sm';
+
+  function setWorkflowMode(mode: 'single' | 'salat_jammat', save = true, isAutoUi = false): void {
     state.mode = mode;
-    if (mode === 'single') {
-      modeSingleBtn?.setAttribute('class', 'px-3.5 py-1.5 rounded-lg font-bold text-slate-950 bg-emerald-400 transition flex items-center gap-1.5 shadow-sm');
-      modeSalatBtn?.setAttribute('class', 'px-3.5 py-1.5 rounded-lg font-medium text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white transition flex items-center gap-1.5');
+    state.autoDetectMode = isAutoUi;
+
+    modeSingleBtn?.setAttribute('class', (!isAutoUi && mode === 'single') ? activeModeBtnClass : inactiveModeBtnClass);
+    modeSalatBtn?.setAttribute('class', (!isAutoUi && mode === 'salat_jammat') ? activeModeBtnClass : inactiveModeBtnClass);
+    modeAutoBtn?.setAttribute('class', isAutoUi ? activeAutoBtnClass : inactiveModeBtnClass);
+
+    if (isAutoUi) {
+      if (activeModeTitle) activeModeTitle.textContent = '✨ AI Auto-Detect (Single Surah or Jumu\'ah Multi-Segment)';
+      if (activeModeDescription) activeModeDescription.textContent = 'Automatically detect Surah(s), Ayah ranges, and cut timestamps across all 114 Surahs.';
+      salatModeBanner?.classList.add('hidden');
+      autoModeBanner?.classList.remove('hidden');
+      singleSurahSelectorCard?.classList.add('hidden');
+      singleSurahOptionsContainer?.classList.add('hidden');
+      uploadBtnText.textContent = 'Upload Audio & Auto-Detect Surah/Ayahs →';
+    } else if (mode === 'single') {
       if (activeModeTitle) activeModeTitle.textContent = '📿 Single Surah Continuous Recitation';
       if (activeModeDescription) activeModeDescription.textContent = 'Align an entire Surah or selected Ayah range from one continuous recording.';
       salatModeBanner?.classList.add('hidden');
+      autoModeBanner?.classList.add('hidden');
       singleSurahSelectorCard?.classList.remove('hidden');
       singleSurahOptionsContainer?.classList.remove('hidden');
       uploadBtnText.textContent = 'Normalize Audio & Inspect Duration →';
     } else {
-      modeSalatBtn?.setAttribute('class', 'px-3.5 py-1.5 rounded-lg font-bold text-slate-950 bg-emerald-400 transition flex items-center gap-1.5 shadow-sm');
-      modeSingleBtn?.setAttribute('class', 'px-3.5 py-1.5 rounded-lg font-medium text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white transition flex items-center gap-1.5');
       if (activeModeTitle) activeModeTitle.textContent = '🕌 Salat Jama\'ah (Mosque Prayer) Mode';
       if (activeModeDescription) activeModeDescription.textContent = 'Define recitation segments on the interactive waveform (e.g. Surah Al-Fatihah, then second Surahs per Rak\'ah).';
       salatModeBanner?.classList.remove('hidden');
+      autoModeBanner?.classList.add('hidden');
       singleSurahSelectorCard?.classList.add('hidden');
       singleSurahOptionsContainer?.classList.add('hidden');
       uploadBtnText.textContent = 'Extract/Normalize Audio & Open Salat Segment Studio →';
@@ -1111,8 +1144,114 @@ document.addEventListener('DOMContentLoaded', async () => {
     if (save) saveStudioSession();
   }
 
-  modeSingleBtn?.addEventListener('click', () => setWorkflowMode('single'));
-  modeSalatBtn?.addEventListener('click', () => setWorkflowMode('salat_jammat'));
+  modeSingleBtn?.addEventListener('click', () => setWorkflowMode('single', true, false));
+  modeSalatBtn?.addEventListener('click', () => setWorkflowMode('salat_jammat', true, false));
+  modeAutoBtn?.addEventListener('click', () => setWorkflowMode('single', true, true));
+
+  function renderAutoDetectSummaryBanner(res: AutoDetectResponse | null): void {
+    if (!autoDetectSummaryBanner || !autoDetectChipsContainer || !autoDetectSummaryTitle) return;
+    if (!res || !res.segments || res.segments.length === 0) {
+      autoDetectSummaryBanner.classList.add('hidden');
+      return;
+    }
+    autoDetectSummaryTitle.textContent = res.summary;
+    autoDetectChipsContainer.innerHTML = res.segments.map((seg) => {
+      const confPct = Math.round((seg.confidence || 0) * 100);
+      const preambles = [
+        seg.has_istiadha ? "Isti'adha" : null,
+        seg.has_basmala ? 'Basmala' : null,
+      ].filter(Boolean).join(' + ');
+      return `
+        <div class="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-teal-500/30 text-xs shadow-sm">
+          <span class="font-bold text-teal-700 dark:text-teal-300">${seg.surah_number}:${seg.start_ayah}–${seg.end_ayah}</span>
+          <span class="text-slate-700 dark:text-slate-200 font-medium">${seg.surah_name_en}</span>
+          <span class="font-quran text-slate-500 dark:text-slate-400 text-sm">${seg.surah_name_ar}</span>
+          <span class="font-mono text-[11px] text-slate-500 dark:text-slate-400">[${formatTime(seg.start_sec)}–${formatTime(seg.end_sec)}]</span>
+          ${preambles ? `<span class="text-[10px] px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-700 dark:text-amber-300">${preambles}</span>` : ''}
+          <span class="text-[10px] px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 font-mono">${confPct}%</span>
+        </div>
+      `;
+    }).join('');
+    autoDetectSummaryBanner.classList.remove('hidden');
+  }
+
+  dismissAutoDetectBannerBtn?.addEventListener('click', () => {
+    autoDetectSummaryBanner?.classList.add('hidden');
+  });
+
+  async function executeAutoDetectAndApply(): Promise<void> {
+    if (!state.jobId) return;
+    if (autoDetectModal && autoDetectModalStatus && autoDetectModalPercent && autoDetectModalBar) {
+      autoDetectModalStatus.textContent = 'Initializing 114-Surah Quran index...';
+      autoDetectModalPercent.textContent = '5%';
+      autoDetectModalBar.style.width = '5%';
+      autoDetectModal.classList.remove('hidden');
+    }
+
+    try {
+      const res = await runAutoDetect(state.jobId, state.modelChoice, (p) => {
+        const pct = Math.min(99, Math.max(5, p.progress || 5));
+        if (autoDetectModalStatus) autoDetectModalStatus.textContent = p.message || 'Scanning...';
+        if (autoDetectModalPercent) autoDetectModalPercent.textContent = `${pct}%`;
+        if (autoDetectModalBar) autoDetectModalBar.style.width = `${pct}%`;
+      });
+
+      if (autoDetectModalBar) autoDetectModalBar.style.width = '100%';
+      if (autoDetectModalPercent) autoDetectModalPercent.textContent = '100%';
+      state.autoDetectResult = res;
+      state.autoDetectMode = false;
+
+      if (!res.segments || res.segments.length === 0) {
+        autoDetectModal?.classList.add('hidden');
+        alert('No Quranic recitation segments were confidently detected. You can select the Surah or segments manually.');
+        step1Section.classList.add('hidden');
+        initWaveSurferStudio();
+        return;
+      }
+
+      if (res.segments.length === 1) {
+        const s0 = res.segments[0];
+        const surahMeta = state.surahList.find(s => s.number === s0.surah_number);
+        const totalAyahs = surahMeta ? surahMeta.ayah_count : s0.end_ayah;
+        const isPartial = s0.start_ayah > 1 || s0.end_ayah < totalAyahs;
+
+        setWorkflowMode('single', false, false);
+        selectSurah(s0.surah_number, isPartial, s0.start_ayah, s0.end_ayah, false);
+        state.hasIstiadha = Boolean(s0.has_istiadha);
+        state.hasBasmala = Boolean(s0.has_basmala);
+        hasIstiadhaCheckbox.checked = state.hasIstiadha;
+        hasBasmalaCheckbox.checked = state.hasBasmala;
+        state.recitationStartSec = s0.start_sec > 1.0 ? s0.start_sec : null;
+      } else {
+        setWorkflowMode('salat_jammat', false, false);
+        state.salatSegments = res.segments.map((seg) => ({
+          segment_id: seg.segment_id,
+          label: seg.label,
+          surah_number: seg.surah_number,
+          start_ayah: seg.start_ayah,
+          end_ayah: seg.end_ayah,
+          start_sec: seg.start_sec,
+          end_sec: seg.end_sec,
+          has_istiadha: seg.has_istiadha,
+          has_basmala: seg.has_basmala,
+        }));
+      }
+
+      autoDetectModal?.classList.add('hidden');
+      updateStep3Summary();
+      renderAutoDetectSummaryBanner(res);
+      saveStudioSession('step3');
+      step1Section.classList.add('hidden');
+      initWaveSurferStudio();
+    } catch (err: any) {
+      autoDetectModal?.classList.add('hidden');
+      console.error('Auto-detect failed:', err);
+      alert('Auto-detection error: ' + err.message);
+    }
+  }
+
+  autoDetectStep3SingleBtn?.addEventListener('click', executeAutoDetectAndApply);
+  autoDetectStep3SalatBtn?.addEventListener('click', executeAutoDetectAndApply);
 
   // Preset Buttons for Salat Jama'ah Segments
   addFatihahPresetBtn?.addEventListener('click', () => {
@@ -1319,7 +1458,9 @@ document.addEventListener('DOMContentLoaded', async () => {
       // Update Step 3 Summary badge
       updateStep3Summary();
 
-      if (state.mode === 'salat_jammat') {
+      if (state.autoDetectMode) {
+        await executeAutoDetectAndApply();
+      } else if (state.mode === 'salat_jammat') {
         // In Salat Jama'ah mode: Initialize default segments and proceed directly to Step 3 timeline
         if (state.salatSegments.length === 0) {
           const mid = Math.min(45.0, Math.round(data.duration_sec * 0.4 * 10) / 10);
@@ -1363,7 +1504,9 @@ document.addEventListener('DOMContentLoaded', async () => {
     } finally {
       uploadBtn.disabled = false;
       uploadBtnSpinner.classList.add('hidden');
-      uploadBtnText.textContent = state.mode === 'salat_jammat' ? 'Extract/Normalize Audio & Open Salat Segment Studio →' : 'Normalize Audio & Inspect Duration →';
+      uploadBtnText.textContent = state.autoDetectMode
+        ? 'Upload Audio & Auto-Detect Surah/Ayahs →'
+        : (state.mode === 'salat_jammat' ? 'Extract/Normalize Audio & Open Salat Segment Studio →' : 'Normalize Audio & Inspect Duration →');
     }
   });
 
@@ -1783,7 +1926,9 @@ document.addEventListener('DOMContentLoaded', async () => {
     step4ProgressSection.scrollIntoView({ behavior: 'smooth' });
 
     try {
-      if (state.mode === 'salat_jammat') {
+      if (state.autoDetectMode) {
+        await executeAutoDetectAndApply();
+      } else if (state.mode === 'salat_jammat') {
         if (state.salatSegments.length === 0) {
           alert('Please add at least one recitation segment for the prayer.');
           return;
