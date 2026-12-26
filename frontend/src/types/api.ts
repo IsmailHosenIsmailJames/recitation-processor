@@ -35,11 +35,15 @@ export interface ModelInfo {
   id: string;
   name: string;
   hf_repo: string;
+  gguf_repo?: string;
+  gguf_file?: string;
   params: string;
   ram_estimate_gb: number;
+  vram_gtt_gb?: number;
   badge: string;
   description: string;
   recommended: boolean;
+  available?: boolean;
   speed_estimate: string;
 }
 
@@ -51,6 +55,10 @@ export interface ModelsResponse {
   device: string;
   compute_type: string;
   device_name: string;
+  vulkan_available?: boolean;
+  vulkan_device?: string | null;
+  crispasr_installed?: boolean;
+  fallback_active?: boolean;
 }
 
 export interface UploadResponse {

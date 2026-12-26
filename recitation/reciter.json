@@ -1,0 +1,193 @@
+[
+  {
+    "link": "https://verses.quran.foundation/Alafasy/mp3",
+    "name": "Mishari Rashid Alafasy",
+    "style": "Murattal",
+    "segments_url": "$baseOfSegmentsAudioResource-mishari-rashid-al-afasy-murattal-hafs-953.json.txt",
+    "img": "https://www.assabile.com/media/person/200x256/mishary-rashid-alafasy.png",
+    "bio": "https://www.assabile.com/mishary-rashid-alafasy-1/mishary-rashid-alafasy.htm",
+    "source": "Quran.com",
+    "surahquran_url": "https://surahquran.com/English/Alafasi/"
+  },
+  {
+    "link": "https://everyayah.com/data/Abdurrahmaan_As-Sudais_64kbps",
+    "name": "Abdur-Rahman as-Sudais",
+    "style": "Murattal",
+    "segments_url": "$baseOfSegmentsAudioResource-abdul-rahman-al-sudais-murattal-hafs-951.json.txt",
+    "img": "https://www.assabile.com/media/person/200x256/abdul-rahman-al-sudais.png",
+    "bio": "https://www.assabile.com/abdul-rahman-al-sudais-12/abdul-rahman-al-sudais.htm",
+    "source": "EveryAyah.com",
+    "surahquran_url": "https://surahquran.com/English/Alsudaes/"
+  },
+  {
+    "link": "https://everyayah.com/data/Maher_AlMuaiqly_64kbps",
+    "name": "Maher Al Muaiqly",
+    "style": "Murattal",
+    "segments_url": "$baseOfSegmentsAudioResource-maher-al-mu-aiqly-murattal-hafs-948.json.txt",
+    "img": "https://www.assabile.com/media/person/200x256/maher-al-mueaqly.png",
+    "bio": "https://www.assabile.com/maher-al-mueaqly-33/maher-al-mueaqly.htm",
+    "source": "EveryAyah.com",
+    "surahquran_url": "https://surahquran.com/English/maher/"
+  },
+  {
+    "link": "https://everyayah.com/data/Ghamadi_40kbps",
+    "name": "Saad Al-Ghamdi",
+    "segments_url": "$baseOfSegmentsAudioResource-saad-al-ghamdi-murattal-hafs-954.json.txt",
+    "style": "Murattal",
+    "img": "https://www.assabile.com/media/person/200x256/saad-el-ghamidi.png",
+    "bio": "https://www.assabile.com/saad-el-ghamidi-4/saad-el-ghamidi.htm",
+    "source": "EveryAyah.com",
+    "surahquran_url": "https://surahquran.com/English/Al-Ghamdi/"
+  },
+  {
+    "link": "https://everyayah.com/data/Yasser_Ad-Dussary_128kbps",
+    "name": "Yasser Ad-Dussary",
+    "segments_url": "$baseOfSegmentsAudioResource-yasser-al-dosari-murattal-hafs-961.json.txt",
+    "style": "Murattal",
+    "img": "https://www.assabile.com/media/person/200x256/yasser-al-dossari.png",
+    "bio": "https://www.assabile.com/yasser-al-dosari-52/yasser-al-dosari.htm",
+    "source": "EveryAyah.com",
+    "surahquran_url": "https://surahquran.com/English/Al-Dosari/"
+  },
+  {
+    "link": "https://everyayah.com/data/Abdul_Basit_Murattal_64kbps",
+    "name": "Abdul Basit Abdus Samad",
+    "style": "Murattal",
+    "segments_url": "$baseOfSegmentsAudioResource-abdul-basit-abdul-samad-murattal-hafs-950.json.txt",
+    "img": "https://www.assabile.com/media/person/200x256/abdelbasset-abdessamad.png",
+    "bio": "https://www.assabile.com/abdelbasset-abdessamad-2/abdelbasset-abdessamad.htm",
+    "source": "EveryAyah.com",
+    "surahquran_url": "https://surahquran.com/sheikh-qari-english-62.html"
+  },
+  {
+    "link": "https://mirrors.quranicaudio.com/everyayah/Husary_64kbps",
+    "name": "Mahmoud Khalil Al-Husary",
+    "style": "Murattal",
+    "segments_url": "$baseOfSegmentsAudioResource-mahmoud-khalil-al-husary-murattal-hafs-957.json.txt",
+    "img": "https://www.assabile.com/media/person/200x256/mahmoud-khalil-al-hussary.png",
+    "bio": "https://www.assabile.com/mahmoud-khalil-al-hussary-27/mahmoud-khalil-al-hussary.htm",
+    "source": "Quran.com",
+    "surahquran_url": "https://surahquran.com/English/Al-Hussary/"
+  },
+  {
+    "link": "https://everyayah.com/data/Minshawy_Murattal_128kbps",
+    "name": "Mohamed Siddiq al-Minshawi",
+    "segments_url": "$baseOfSegmentsAudioResource-muhammad-siddiq-al-minshawi-murattal-hafs-959.json.txt",
+    "style": "Murattal",
+    "img": "https://www.assabile.com/media/person/200x256/mohamed-seddik-el-menchaoui.png",
+    "bio": "https://www.assabile.com/mohamed-siddiq-el-minshawi-3/mohamed-siddiq-el-minshawi.htm",
+    "source": "EveryAyah.com",
+    "surahquran_url": "https://surahquran.com/English/Al-Minshawi/"
+  },
+  {
+    "link": "https://verses.quran.foundation/AbdulBaset/Mujawwad/mp3",
+    "name": "Abdul Basit Abdus Samad",
+    "style": "Mujawwad",
+    "segments_url": "$baseOfSegmentsAudioResource-abdul-basit-abdul-samad-mujawwad-hafs-949.json.txt",
+    "img": "https://www.assabile.com/media/person/200x256/abdelbasset-abdessamad.png",
+    "bio": "https://www.assabile.com/abdelbasset-abdessamad-2/abdelbasset-abdessamad.htm",
+    "source": "Quran.com",
+    "surahquran_url": "https://surahquran.com/English/Abdulbaset/"
+  },
+  {
+    "link": "https://everyayah.com/data/Abu_Bakr_Ash-Shaatree_64kbps",
+    "name": "Abu Bakr al-Shatri",
+    "style": "Murattal",
+    "segments_url": "$baseOfSegmentsAudioResource-abu-bakr-al-shatri-murattal-hafs-952.json.txt",
+    "img": "https://www.assabile.com/media/person/200x256/abu-bakr-al-shatri.png",
+    "bio": "https://www.assabile.com/abu-bakr-al-shatri-34/abu-bakr-al-shatri.htm",
+    "source": "EveryAyah.com",
+    "surahquran_url": "https://surahquran.com/English/Shatri/"
+  },
+  {
+    "link": "https://everyayah.com/data/Saood_ash-Shuraym_64kbps",
+    "name": "Sa'ud ash-Shuraym",
+    "segments_url": "$baseOfSegmentsAudioResource-saud-al-shuraim-murattal-hafs-960.json.txt",
+    "style": "Murattal",
+    "img": "https://www.assabile.com/media/person/200x256/saoud-shuraim.png",
+    "bio": "https://www.assabile.com/saud-shuraim-11/saud-shuraim.htm",
+    "source": "EveryAyah.com",
+    "surahquran_url": "https://surahquran.com/English/Al-Shuraim/"
+  },
+  {
+    "link": "https://everyayah.com/data/ahmed_ibn_ali_al_ajamy_128kbps",
+    "name": "Ahmed ibn Ali al-Ajamy",
+    "style": "Murattal",
+    "img": "https://www.assabile.com/media/person/200x256/ahmed-al-ajmi.png",
+    "bio": "https://www.assabile.com/ahmed-al-ajmi-13/ahmed-al-ajmi.htm",
+    "source": "EveryAyah.com",
+    "surahquran_url": "https://surahquran.com/English/Al-Ajmy/"
+  },
+  {
+    "link": "https://everyayah.com/data/Fares_Abbad_64kbps",
+    "name": "Fares Abbad",
+    "style": "Murattal",
+    "img": "https://www.assabile.com/media/person/200x256/fares-abbad.png",
+    "bio": "https://www.assabile.com/fares-abbad-18/fares-abbad.htm",
+    "source": "EveryAyah.com",
+    "surahquran_url": "https://surahquran.com/English/Fares/"
+  },
+  {
+    "link": "https://everyayah.com/data/Nasser_Alqatami_128kbps",
+    "name": "Nasser Al Qatami",
+    "style": "Murattal",
+    "img": "https://www.assabile.com/media/person/200x256/nasser-al-qatami.png",
+    "bio": "https://www.assabile.com/nasser-al-qatami-61/nasser-al-qatami.htm",
+    "source": "EveryAyah.com",
+    "surahquran_url": "https://surahquran.com/English/qattamy/"
+  },
+  {
+    "link": "https://everyayah.com/data/Abdullaah_3awwaad_Al-Juhaynee_128kbps",
+    "name": "Abdullah Awad Al-Juhani",
+    "style": "Murattal",
+    "img": "https://www.assabile.com/media/person/200x256/abdullah-awad-al-juhani.png",
+    "bio": "https://www.assabile.com/abdullah-awad-al-juhani-93/abdullah-awad-al-juhani.htm",
+    "source": "EveryAyah.com",
+    "surahquran_url": "https://surahquran.com/English/Al-Johany/"
+  },
+  {
+    "link": "https://everyayah.com/data/Khaalid_Abdullaah_al-Qahtaanee_192kbps",
+    "name": "Khalid Abdullah al-Qahtani",
+    "style": "Murattal",
+    "img": "https://www.assabile.com/media/person/200x256/khaled-al-qahtani.png",
+    "bio": "https://www.assabile.com/khaled-al-qahtani-46/khaled-al-qahtani.htm",
+    "source": "EveryAyah.com",
+    "surahquran_url": "https://surahquran.com/sheikh-qari-english-36.html"
+  },
+  {
+    "link": "https://everyayah.com/data/Hudhaify_64kbps",
+    "name": "Ali Al-Hudhaify",
+    "style": "Murattal",
+    "img": "https://upload.wikimedia.org/wikipedia/commons/d/d7/Huthaify.jpg",
+    "bio": "https://en.wikipedia.org/wiki/Ali_ibn_Abdur-Rahman_al_Hudhaify",
+    "source": "EveryAyah.com",
+    "surahquran_url": "https://surahquran.com/English/Ali-Alhuthaifi/"
+  },
+  {
+    "link": "https://everyayah.com/data/Muhammad_Ayyoub_64kbps",
+    "name": "Muhammad Ayyoub",
+    "style": "Murattal",
+    "img": "https://upload.wikimedia.org/wikipedia/en/4/40/Muhammad_Ayyub.jpeg",
+    "bio": "https://en.wikipedia.org/wiki/Muhammad_Ayyub",
+    "source": "EveryAyah.com",
+    "surahquran_url": "https://surahquran.com/English/Mohammad_Ayyub/"
+  },
+  {
+    "link": "https://everyayah.com/data/Ali_Jaber_64kbps",
+    "name": "Ali Jaber",
+    "style": "Murattal",
+    "img": "https://www.assabile.com/media/person/200x256/ali-jaber.png",
+    "bio": "https://www.assabile.com/ali-jaber-28/ali-jaber.htm",
+    "source": "EveryAyah.com",
+    "surahquran_url": "https://surahquran.com/English/Jaber/"
+  },
+  {
+    "link": "https://everyayah.com/data/Muhammad_Jibreel_64kbps",
+    "name": "Muhammad Jibreel",
+    "style": "Murattal",
+    "img": "https://www.assabile.com/media/person/200x256/muhammad-jebril.png",
+    "bio": "https://www.assabile.com/muhammad-jibreel-59/muhammad-jibreel.htm",
+    "source": "EveryAyah.com",
+    "surahquran_url": "https://surahquran.com/English/Jibrel/"
+  }
+]

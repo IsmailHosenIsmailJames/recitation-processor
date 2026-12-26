@@ -13,6 +13,9 @@ packaging/arch/pkg/
 packaging/arch/src/
 *.pkg.tar.zst
 models/
+recitation/audio_compressed/
+recitation/audio_test_samples/
+recitation/timestamps/
 .DS_Store
 *.mp3
 *.wav

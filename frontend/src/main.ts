@@ -62,7 +62,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     isPartial: false,
     hasIstiadha: true,
     hasBasmala: true,
-    modelChoice: 'tarteel-large-v3',
+    modelChoice: 'cohere-2b',
     cpuThreads: undefined,
     modelsCatalog: [],
     audioDurationSec: 0,
@@ -214,10 +214,17 @@ document.addEventListener('DOMContentLoaded', async () => {
   const basmalaSubtitle = document.getElementById('basmalaSubtitle') as HTMLElement;
 
   // DOM Elements - Model Selection
+  const modelRadioCohere2b = document.getElementById('modelRadioCohere2b') as HTMLInputElement | null;
+  const modelRadioCohereNano = document.getElementById('modelRadioCohereNano') as HTMLInputElement | null;
   const modelRadioLarge = document.getElementById('modelRadioLarge') as HTMLInputElement | null;
   const modelRadioBase = document.getElementById('modelRadioBase') as HTMLInputElement | null;
+  const modelCardCohere2b = document.getElementById('modelCardCohere2b') as HTMLElement | null;
+  const modelCardCohereNano = document.getElementById('modelCardCohereNano') as HTMLElement | null;
   const modelCardLarge = document.getElementById('modelCardLarge') as HTMLElement | null;
   const modelCardBase = document.getElementById('modelCardBase') as HTMLElement | null;
+  const cohere2bRecBadge = document.getElementById('cohere2bRecBadge') as HTMLElement | null;
+  const cohereNanoRecBadge = document.getElementById('cohereNanoRecBadge') as HTMLElement | null;
+  const baseRecBadge = document.getElementById('baseRecBadge') as HTMLElement | null;
   const activeModelSummaryText = document.getElementById('activeModelSummaryText') as HTMLElement | null;
   const modelMemoryEstimate = document.getElementById('modelMemoryEstimate') as HTMLElement | null;
   const modelTimeEstimate = document.getElementById('modelTimeEstimate') as HTMLElement | null;
@@ -962,81 +969,136 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
 
     if (step3ModelBadge) {
-      if (state.modelChoice === 'tarteel-large-v3') {
-        step3ModelBadge.textContent = '🎯 Large-v3';
-        step3ModelBadge.className = 'text-emerald-700 dark:text-emerald-400 font-semibold font-mono';
-      } else {
-        step3ModelBadge.textContent = '⚡ Base';
-        step3ModelBadge.className = 'text-amber-700 dark:text-amber-400 font-semibold font-mono';
-      }
+      const badgeMap: Record<string, { text: string; cls: string }> = {
+        'cohere-2b': { text: '🏆 Cohere 2B', cls: 'text-emerald-700 dark:text-emerald-400 font-semibold font-mono' },
+        'cohere-nano': { text: '⚡ Cohere Nano', cls: 'text-sky-700 dark:text-sky-400 font-semibold font-mono' },
+        'tarteel-base': { text: '🛡️ Tarteel Base', cls: 'text-slate-700 dark:text-slate-300 font-semibold font-mono' },
+        'tarteel-large-v3': { text: '🎯 Large-v3 (Exp)', cls: 'text-amber-700 dark:text-amber-400 font-semibold font-mono' },
+      };
+      const b = badgeMap[state.modelChoice] || badgeMap['tarteel-base'];
+      step3ModelBadge.textContent = b.text;
+      step3ModelBadge.className = b.cls;
     }
   }
 
   // Model Selection Controller
-  function updateModelSelection(modelId: 'tarteel-large-v3' | 'tarteel-base', save = true): void {
+  type ModelId = 'cohere-2b' | 'cohere-nano' | 'tarteel-base' | 'tarteel-large-v3';
+  const VALID_MODEL_IDS: ModelId[] = ['cohere-2b', 'cohere-nano', 'tarteel-base', 'tarteel-large-v3'];
+  const MODEL_UI_META: Record<ModelId, {
+    summary: string;
+    memory: string;
+    time: string;
+    badge: string;
+    badgeClass: string;
+    activeCardClass: string;
+  }> = {
+    'cohere-2b': {
+      summary: '🏆 Cohere Transcribe 2.0 (2B • Best Accuracy)',
+      memory: 'RAM: ~1.35 GB • GTT: ~1.7 GB',
+      time: 'Est: ~32s for 6-min audio',
+      badge: '🏆 Cohere 2B (Primary)',
+      badgeClass: 'text-emerald-700 dark:text-emerald-400 font-semibold font-mono',
+      activeCardClass: 'model-select-card relative p-4 rounded-xl border-2 border-emerald-500 bg-emerald-50/40 dark:bg-emerald-950/20 cursor-pointer transition-all shadow-sm flex flex-col justify-between',
+    },
+    'cohere-nano': {
+      summary: '⚡ Cohere Transcribe 2.0 Nano (450M • Fastest)',
+      memory: 'RAM: ~630 MB • GTT: ~1.0 GB',
+      time: 'Est: ~11s for 6-min audio',
+      badge: '⚡ Cohere Nano (Fast)',
+      badgeClass: 'text-sky-700 dark:text-sky-400 font-semibold font-mono',
+      activeCardClass: 'model-select-card relative p-4 rounded-xl border-2 border-sky-500 bg-sky-50/40 dark:bg-sky-950/20 cursor-pointer transition-all shadow-sm flex flex-col justify-between',
+    },
+    'tarteel-base': {
+      summary: '🛡️ Tarteel Base (Quran Whisper • Fallback)',
+      memory: 'RAM: ~150 MB',
+      time: 'Est: ~34s for 6-min audio',
+      badge: '🛡️ Base (Fallback)',
+      badgeClass: 'text-slate-700 dark:text-slate-300 font-semibold font-mono',
+      activeCardClass: 'model-select-card relative p-4 rounded-xl border-2 border-emerald-500 bg-emerald-50/40 dark:bg-emerald-950/20 cursor-pointer transition-all shadow-sm flex flex-col justify-between',
+    },
+    'tarteel-large-v3': {
+      summary: '🎯 Tarteel Large-v3 (Community Experimental)',
+      memory: 'RAM: ~3.1 GB',
+      time: 'Est: ~7m for 6-min audio',
+      badge: '🎯 Large-v3 (Exp)',
+      badgeClass: 'text-amber-700 dark:text-amber-400 font-semibold font-mono',
+      activeCardClass: 'model-select-card relative p-4 rounded-xl border-2 border-amber-500 bg-amber-50/40 dark:bg-amber-950/20 cursor-pointer transition-all shadow-sm flex flex-col justify-between',
+    },
+  };
+  const INACTIVE_CARD_CLASS = 'model-select-card relative p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/60 cursor-pointer transition-all hover:border-slate-300 dark:hover:border-slate-700 opacity-85 hover:opacity-100 flex flex-col justify-between';
+
+  function updateModelSelection(modelId: ModelId, save = true): void {
     state.modelChoice = modelId;
 
-    if (modelRadioLarge) modelRadioLarge.checked = modelId === 'tarteel-large-v3';
-    if (modelRadioBase) modelRadioBase.checked = modelId === 'tarteel-base';
-
-    if (modelCardLarge && modelCardBase) {
-      if (modelId === 'tarteel-base') {
-        modelCardBase.className = 'model-select-card relative p-4 rounded-xl border-2 border-emerald-500 bg-emerald-50/40 dark:bg-emerald-950/20 cursor-pointer transition-all shadow-sm flex flex-col justify-between';
-        modelCardLarge.className = 'model-select-card relative p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/60 cursor-pointer transition-all hover:border-slate-300 dark:hover:border-slate-700 opacity-80 hover:opacity-100 flex flex-col justify-between';
-      } else {
-        modelCardBase.className = 'model-select-card relative p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/60 cursor-pointer transition-all hover:border-slate-300 dark:hover:border-slate-700 opacity-80 hover:opacity-100 flex flex-col justify-between';
-        modelCardLarge.className = 'model-select-card relative p-4 rounded-xl border-2 border-amber-500 bg-amber-50/40 dark:bg-amber-950/20 cursor-pointer transition-all shadow-sm flex flex-col justify-between';
-      }
+    const radios: Record<ModelId, HTMLInputElement | null> = {
+      'cohere-2b': modelRadioCohere2b,
+      'cohere-nano': modelRadioCohereNano,
+      'tarteel-base': modelRadioBase,
+      'tarteel-large-v3': modelRadioLarge,
+    };
+    const cards: Record<ModelId, HTMLElement | null> = {
+      'cohere-2b': modelCardCohere2b,
+      'cohere-nano': modelCardCohereNano,
+      'tarteel-base': modelCardBase,
+      'tarteel-large-v3': modelCardLarge,
+    };
+    const meta = MODEL_UI_META[modelId];
+    for (const id of VALID_MODEL_IDS) {
+      if (radios[id]) radios[id]!.checked = id === modelId;
+      if (cards[id]) cards[id]!.className = id === modelId ? meta.activeCardClass : INACTIVE_CARD_CLASS;
     }
 
-    if (activeModelSummaryText) {
-      activeModelSummaryText.textContent =
-        modelId === 'tarteel-base'
-          ? '⚡ Tarteel Base (Official SOTA • 100% Stable)'
-          : '🎯 Tarteel Large-v3 (Community Experimental)';
-    }
-
-    if (modelMemoryEstimate) {
-      modelMemoryEstimate.textContent =
-        modelId === 'tarteel-base' ? 'RAM: ~150 MB' : 'RAM: ~3.1 GB';
-    }
-
-    if (modelTimeEstimate) {
-      modelTimeEstimate.textContent =
-        modelId === 'tarteel-base'
-          ? 'Est: ~45s for 6-min audio'
-          : 'Est: ~7m for 6-min audio';
-    }
-
+    if (activeModelSummaryText) activeModelSummaryText.textContent = meta.summary;
+    if (modelMemoryEstimate) modelMemoryEstimate.textContent = meta.memory;
+    if (modelTimeEstimate) modelTimeEstimate.textContent = meta.time;
     if (step3ModelBadge) {
-      if (modelId === 'tarteel-base') {
-        step3ModelBadge.textContent = '⚡ Base (Stable)';
-        step3ModelBadge.className = 'text-emerald-700 dark:text-emerald-400 font-semibold font-mono';
-      } else {
-        step3ModelBadge.textContent = '🎯 Large-v3 (Exp)';
-        step3ModelBadge.className = 'text-amber-700 dark:text-amber-400 font-semibold font-mono';
-      }
+      step3ModelBadge.textContent = meta.badge;
+      step3ModelBadge.className = meta.badgeClass;
     }
 
     if (save) saveStudioSession();
   }
 
-  modelCardLarge?.addEventListener('click', () => updateModelSelection('tarteel-large-v3'));
+  modelCardCohere2b?.addEventListener('click', () => updateModelSelection('cohere-2b'));
+  modelCardCohereNano?.addEventListener('click', () => updateModelSelection('cohere-nano'));
   modelCardBase?.addEventListener('click', () => updateModelSelection('tarteel-base'));
-  modelRadioLarge?.addEventListener('change', () => updateModelSelection('tarteel-large-v3'));
+  modelCardLarge?.addEventListener('click', () => updateModelSelection('tarteel-large-v3'));
+  modelRadioCohere2b?.addEventListener('change', () => updateModelSelection('cohere-2b'));
+  modelRadioCohereNano?.addEventListener('change', () => updateModelSelection('cohere-nano'));
   modelRadioBase?.addEventListener('change', () => updateModelSelection('tarteel-base'));
+  modelRadioLarge?.addEventListener('change', () => updateModelSelection('tarteel-large-v3'));
 
   async function loadModelsCatalog(): Promise<void> {
     try {
       const modelsData: ModelsResponse = await fetchModels();
       state.modelsCatalog = modelsData.models;
+      const availMap = new Map(modelsData.models.map((m) => [m.id, m.available !== false]));
+
+      if (cohere2bRecBadge && availMap.get('cohere-2b') === false) {
+        cohere2bRecBadge.textContent = 'Unavailable → Fallback';
+        cohere2bRecBadge.className = 'px-2 py-0.5 text-[10px] font-semibold rounded-full bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/30 whitespace-nowrap';
+      }
+      if (cohereNanoRecBadge && availMap.get('cohere-nano') === false) {
+        cohereNanoRecBadge.textContent = 'Unavailable → Fallback';
+        cohereNanoRecBadge.className = 'px-2 py-0.5 text-[10px] font-semibold rounded-full bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/30 whitespace-nowrap';
+      }
+      if (baseRecBadge && modelsData.recommended_model === 'tarteel-base') {
+        baseRecBadge.textContent = 'Recommended • Active Fallback';
+        baseRecBadge.className = 'px-2 py-0.5 text-[10px] font-bold rounded-full bg-emerald-500 text-slate-950 shadow-sm whitespace-nowrap';
+      }
+
       const rawSession = localStorage.getItem(STORAGE_KEY);
       const savedChoice = rawSession ? JSON.parse(rawSession).modelChoice : null;
-      const rec = savedChoice || (modelsData.recommended_model as 'tarteel-large-v3' | 'tarteel-base') || 'tarteel-base';
-      updateModelSelection(rec, false);
+      const validSaved = (VALID_MODEL_IDS as string[]).includes(savedChoice) && availMap.get(savedChoice) !== false ? (savedChoice as ModelId) : null;
+      const backendRec = (VALID_MODEL_IDS as string[]).includes(modelsData.recommended_model)
+        ? (modelsData.recommended_model as ModelId)
+        : 'tarteel-base';
+      updateModelSelection(validSaved || backendRec, false);
 
       if (hardwareAccText) {
-        if (modelsData.device === 'mps') {
+        if (modelsData.device === 'vulkan' && modelsData.vulkan_device) {
+          hardwareAccText.textContent = `Vulkan GPU • ${modelsData.vulkan_device}`;
+        } else if (modelsData.device === 'mps') {
           hardwareAccText.textContent = `Apple Metal (MPS) ${modelsData.compute_type.toUpperCase()}`;
         } else if (modelsData.device === 'cuda') {
           hardwareAccText.textContent = `NVIDIA CUDA ${modelsData.compute_type.toUpperCase()}`;
@@ -2138,8 +2200,8 @@ document.addEventListener('DOMContentLoaded', async () => {
       }
 
       // 4. Model Selection
-      if (session.modelChoice === 'tarteel-large-v3' || session.modelChoice === 'tarteel-base') {
-        updateModelSelection(session.modelChoice, false);
+      if ((VALID_MODEL_IDS as string[]).includes(session.modelChoice)) {
+        updateModelSelection(session.modelChoice as ModelId, false);
       }
 
       // 5. CPU Threads

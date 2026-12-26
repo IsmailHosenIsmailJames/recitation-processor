@@ -13,24 +13,70 @@ from rapidfuzz import fuzz
 from backend.device import (
     DEVICE, TORCH_DTYPE, COMPUTE_TYPE,
     get_num_workers, get_threads_per_worker,
-    get_default_model_choice, CPU_CONFIG
+    get_default_model_choice, CPU_CONFIG,
+    ensure_vulkan_icd_env, get_cohere_gguf_path,
+    get_cohere_runtime_info,
 )
 from backend.quran_data import normalize_arabic, get_surah_data
 from backend.audio_utils import get_audio_duration_sec
 
 logger = logging.getLogger(__name__)
 
+# Phonetic spellings emitted by general Arabic ASR (e.g. Cohere Transcribe 2.0)
+# mapped onto canonical normalized Uthmani forms for similarity matching only.
+_MUQATTAAT_NORM_ALIASES: Dict[str, str] = {
+    "ياسين": "يس",
+    "طاها": "طه",
+    "حاميم": "حم",
+    "طاسين": "طس",
+    "طاسينميم": "طسم",
+}
+
+
+def _match_norm(word: str) -> str:
+    n = normalize_arabic(word)
+    return _MUQATTAAT_NORM_ALIASES.get(n, n)
+
+
 AVAILABLE_MODELS: Dict[str, Dict[str, Any]] = {
+    "cohere-2b": {
+        "id": "cohere-2b",
+        "name": "Cohere Transcribe 2.0 (2B • Best Accuracy)",
+        "hf_repo": "CohereLabs/cohere-transcribe-2.0",
+        "gguf_repo": "cstr/cohere-transcribe-2.0-GGUF",
+        "gguf_file": "cohere-transcribe-2-q4_k.gguf",
+        "params": "2.15B",
+        "ram_estimate_gb": 1.35,
+        "vram_gtt_gb": 1.7,
+        "badge": "Recommended • Highest Accuracy",
+        "description": "2.15B GGUF Q4_K • CrispASR Vulkan GPU • 99.5% Surah 93 / 96.3% Surah 36 exact key • Catches Waqf repetitions verbatim",
+        "recommended": True,
+        "speed_estimate": "11×–12× RT (Radeon Vega Vulkan) • ~10.5m / 2h"
+    },
+    "cohere-nano": {
+        "id": "cohere-nano",
+        "name": "Cohere Transcribe 2.0 Nano (450M • Fastest)",
+        "hf_repo": "CohereLabs/cohere-transcribe-2.0-nano",
+        "gguf_repo": "cstr/cohere-transcribe-2.0-nano-GGUF",
+        "gguf_file": "cohere-transcribe-2-nano-q8_0.gguf",
+        "params": "450M",
+        "ram_estimate_gb": 0.63,
+        "vram_gtt_gb": 1.0,
+        "badge": "Fastest • 3× Speed",
+        "description": "450M GGUF Q8_0 • CrispASR Vulkan GPU • ~630 MB RAM + ~1 GB GTT • 97.1% Surah 93 / 95.6% Surah 36 exact key",
+        "recommended": False,
+        "speed_estimate": "30×–32× RT (Radeon Vega Vulkan) • ~3.7m / 2h"
+    },
     "tarteel-base": {
         "id": "tarteel-base",
-        "name": "Tarteel Base (Official SOTA • 100% Stable)",
+        "name": "Tarteel Base (Quran Whisper • Fallback)",
         "hf_repo": "tarteel-ai/whisper-base-ar-quran",
         "params": "74M",
         "ram_estimate_gb": 0.15,
-        "badge": "Recommended • Production SOTA",
-        "description": "74M params • Official Tarteel Production Model • Zero Hallucinations • ~150 MB RAM",
-        "recommended": True,
-        "speed_estimate": "30×–50× Real Time on Apple M4"
+        "badge": "Fallback • Always Available",
+        "description": "74M params • Official Tarteel Production Model • ~150 MB RAM • Automatic fallback if CrispASR/GGUF unavailable",
+        "recommended": False,
+        "speed_estimate": "10×–11× RT (CPU 12t) • 30×–50× RT (Apple M4)"
     },
     "tarteel-large-v3": {
         "id": "tarteel-large-v3",
@@ -44,6 +90,20 @@ AVAILABLE_MODELS: Dict[str, Dict[str, Any]] = {
         "speed_estimate": "1×–3× Real Time on CPU"
     }
 }
+
+
+def resolve_model_choice(model_choice: Optional[str]) -> str:
+    """Normalizes any incoming model choice string to a canonical AVAILABLE_MODELS key."""
+    mc = (model_choice or "").strip().lower()
+    if not mc:
+        return get_default_model_choice()
+    if mc == "cohere-nano" or "nano" in mc:
+        return "cohere-nano"
+    if mc == "cohere-2b" or "cohere" in mc:
+        return "cohere-2b"
+    if "large" in mc:
+        return "tarteel-large-v3"
+    return "tarteel-base"
 
 # Global singletons for loaded models to avoid re-allocating memory
 _VAD_MODEL = None
@@ -134,6 +194,187 @@ def get_vad_model():
             logger.info("Silero VAD loaded via torch.hub.")
     return _VAD_MODEL, _VAD_UTILS
 
+class _SimpleWord:
+    __slots__ = ("word", "start", "end", "probability")
+
+    def __init__(self, word: str, start: float, end: float, probability: float = 1.0):
+        self.word = word
+        self.start = start
+        self.end = end
+        self.probability = probability
+
+
+class _SimpleSegment:
+    __slots__ = ("text", "start", "end", "words")
+
+    def __init__(self, text: str, start: float, end: float, words: List[_SimpleWord]):
+        self.text = text
+        self.start = start
+        self.end = end
+        self.words = words
+
+
+class _SimpleAlignResult:
+    __slots__ = ("segments",)
+
+    def __init__(self, segments: List[_SimpleSegment]):
+        self.segments = segments
+
+
+_COHERE_PUNCT_STRIP = " \t\r\n.,،؛:?؟!\"'()[]{}«»…—–-"
+
+
+class CrispASRCohereWrapper:
+    """
+    Wraps a CrispASR Cohere Transcribe 2.0 GGUF Session (Vulkan GPU or CPU fallback)
+    behind the same .transcribe_original() / .align() interface as UnifiedWhisperWrapper.
+    Always runs in transcript_mode='verbatim' with native 10 ms word timestamps enabled
+    so Waqf & Ibtida' repetitions are preserved for downstream RMS Madd/pause refinement.
+    """
+    def __init__(self, session: Any, model_name: str, backend_device: str, compute_type: str):
+        import threading
+        self._session = session
+        self.model_type = "crispasr"
+        self.model_name = model_name
+        self.device_label = backend_device
+        self.compute_type = compute_type
+        self.is_fallback = False
+        self._lock = threading.Lock()
+
+    def transcribe_original(self, audio, **kwargs):
+        if isinstance(audio, np.ndarray):
+            pcm = np.ascontiguousarray(audio, dtype=np.float32)
+        else:
+            pcm = np.ascontiguousarray(np.asarray(audio, dtype=np.float32))
+        if pcm.ndim > 1:
+            pcm = pcm.mean(axis=1)
+        if len(pcm) == 0:
+            return [], None
+
+        lang = kwargs.get("language", "ar") or "ar"
+        with self._lock:
+            raw_segs = self._session.transcribe(pcm, sample_rate=16000, language=lang)
+
+        out_segs: List[_SimpleSegment] = []
+        for seg in raw_segs:
+            words_out: List[_SimpleWord] = []
+            for w in getattr(seg, "words", []) or []:
+                w_txt = str(getattr(w, "text", "") or "").strip(_COHERE_PUNCT_STRIP)
+                if not w_txt:
+                    continue
+                ws = getattr(w, "start", None)
+                we = getattr(w, "end", None)
+                if ws is None or we is None:
+                    continue
+                ws_f = float(ws)
+                we_f = max(ws_f, float(we))
+                conf = float(getattr(w, "confidence", 1.0))
+                words_out.append(_SimpleWord(w_txt, ws_f, we_f, conf))
+            seg_txt = str(getattr(seg, "text", "") or "").strip()
+            s_start = float(getattr(seg, "start", 0.0))
+            s_end = float(getattr(seg, "end", s_start))
+            out_segs.append(_SimpleSegment(seg_txt, s_start, s_end, words_out))
+        return out_segs, None
+
+    def align(self, audio, text, language="ar", **kwargs):
+        """
+        Aligns a short audio slice (e.g. preamble window) using Cohere's native
+        10 ms word timestamps. Downstream _dp_align_canonical_words reconciles
+        canonical Uthmani tokens onto these exact acoustic boundaries.
+        """
+        segs, _ = self.transcribe_original(audio, language=language)
+        return _SimpleAlignResult(segs)
+
+    def close(self):
+        sess = self._session
+        self._session = None
+        if sess is not None:
+            try:
+                sess.close()
+            except Exception as e:
+                logger.warning(f"Error closing CrispASR session: {e}")
+
+
+def _configure_cohere_env(model_id: str) -> None:
+    """
+    Applies benchmark-proven CrispASR cohere_v2 backend flags.
+    Nano Q8_0 benefits slightly from enc_flash/fused_glu/graph_cache/batch=4 (~32x RT),
+    while 2B Q4_K is fastest with default flags (~11.5x RT vs ~10.5x RT tuned).
+    Explicitly resets flags on every load so switching models never leaks settings.
+    """
+    if model_id == "cohere-nano":
+        os.environ["CRISPASR_COHERE_V2_ENC_FLASH"] = "1"
+        os.environ["CRISPASR_COHERE_V2_FUSED_GLU"] = "1"
+        os.environ["CRISPASR_COHERE_V2_GRAPH_CACHE"] = "1"
+        os.environ["CRISPASR_COHERE_V2_BATCH"] = "4"
+    else:
+        os.environ["CRISPASR_COHERE_V2_ENC_FLASH"] = "0"
+        os.environ["CRISPASR_COHERE_V2_FUSED_GLU"] = "0"
+        os.environ["CRISPASR_COHERE_V2_GRAPH_CACHE"] = "0"
+        os.environ["CRISPASR_COHERE_V2_BATCH"] = "1"
+
+
+def _load_cohere_model(model_id: str):
+    """
+    Loads a Cohere Transcribe 2.0 GGUF model via CrispASR (Vulkan GPU preferred,
+    CPU multi-thread fallback, then automatic fallback to tarteel-base if
+    crispasr or GGUF weights are unavailable).
+    """
+    ensure_vulkan_icd_env()
+    gguf_path = get_cohere_gguf_path(model_id)
+    compute_label = "q8_0" if model_id == "cohere-nano" else "q4_k"
+
+    if not os.path.exists(gguf_path):
+        logger.warning(
+            f"Cohere GGUF model not found at '{gguf_path}'. "
+            f"Falling back to tarteel-base."
+        )
+        fb = _load_tarteel_base()
+        fb.is_fallback = True
+        return fb
+
+    try:
+        import crispasr
+    except Exception as e:
+        logger.warning(f"CrispASR is not installed/importable ({e}). Falling back to tarteel-base.")
+        fb = _load_tarteel_base()
+        fb.is_fallback = True
+        return fb
+
+    _configure_cohere_env(model_id)
+    n_threads = max(1, int(CPU_CONFIG.active_threads))
+
+    import platform
+    gpu_candidates = (("metal", True), ("cpu", False)) if platform.system() == "Darwin" else (("vulkan", True), ("cpu", False))
+    for gpu_backend, use_gpu in gpu_candidates:
+        try:
+            crispasr.set_gpu_backend(gpu_backend)
+            logger.info(
+                f"Loading Cohere Transcribe 2.0 ({model_id}) from '{gguf_path}' "
+                f"via CrispASR backend='{gpu_backend}' (threads={n_threads})..."
+            )
+            sess = crispasr.Session(
+                gguf_path,
+                n_threads=n_threads,
+                backend="cohere_v2",
+                use_gpu=use_gpu,
+                verbosity=0,
+            )
+            sess.set_transcript_mode("verbatim")
+            sess.set_word_timestamps(True)
+            logger.info(
+                f"Successfully loaded '{model_id}' via CrispASR ({gpu_backend.upper()}, {compute_label}, verbatim + 10ms word timestamps)."
+            )
+            return CrispASRCohereWrapper(sess, model_name=model_id, backend_device=gpu_backend, compute_type=compute_label)
+        except Exception as e:
+            logger.warning(f"CrispASR '{model_id}' failed on backend='{gpu_backend}': {e}")
+
+    logger.error(f"All CrispASR backends failed for '{model_id}'. Falling back to tarteel-base.")
+    fb = _load_tarteel_base()
+    fb.is_fallback = True
+    return fb
+
+
 class UnifiedWhisperWrapper:
     """
     Standardizes interface across CTranslate2 (faster-whisper) and PyTorch (WhisperHF).
@@ -143,6 +384,9 @@ class UnifiedWhisperWrapper:
         self._model = model
         self.model_type = model_type
         self.model_name = model_name
+        self.device_label = "cpu" if (model_type == "faster" and DEVICE in ("mps", "vulkan")) else DEVICE
+        self.compute_type = "int8" if self.device_label == "cpu" else COMPUTE_TYPE
+        self.is_fallback = False
 
     def transcribe_original(self, audio, **kwargs):
         if self.model_type == "faster":
@@ -267,7 +511,7 @@ def _load_tarteel_base() -> UnifiedWhisperWrapper:
             ct2_local_path = "Systran/faster-whisper-base"
 
     model_target = ct2_local_path if os.path.exists(ct2_local_path) else "base"
-    ct2_device = "cpu" if DEVICE == "mps" else DEVICE
+    ct2_device = "cpu" if DEVICE in ("mps", "vulkan") else DEVICE
     ct2_compute_type = "int8" if ct2_device == "cpu" else COMPUTE_TYPE
     workers = get_num_workers()
     threads = get_threads_per_worker()
@@ -299,9 +543,13 @@ _CURRENT_MODEL_NAME: Optional[str] = None
 _WHISPER_STABLE_MODEL: Optional[UnifiedWhisperWrapper] = None
 _CURRENT_WORKERS: Optional[int] = None
 
-def invalidate_model_cache():
-    """Frees cached model so changes in worker/thread allocation take effect immediately."""
+def _release_cached_model():
     global _CURRENT_MODEL_NAME, _WHISPER_STABLE_MODEL, _CURRENT_WORKERS
+    if _WHISPER_STABLE_MODEL is not None and hasattr(_WHISPER_STABLE_MODEL, "close"):
+        try:
+            _WHISPER_STABLE_MODEL.close()
+        except Exception as e:
+            logger.warning(f"Error closing cached model: {e}")
     _WHISPER_STABLE_MODEL = None
     _CURRENT_MODEL_NAME = None
     _CURRENT_WORKERS = None
@@ -319,14 +567,23 @@ def invalidate_model_cache():
         except Exception:
             pass
 
-def get_alignment_model(model_name: str = "tarteel-large-v3"):
+
+def invalidate_model_cache():
+    """Frees cached model so changes in worker/thread allocation take effect immediately."""
+    _release_cached_model()
+
+
+def get_alignment_model(model_name: str = "cohere-2b"):
     """
-    Lazy-loads and caches the requested model ('tarteel-large-v3' or 'tarteel-base').
-    When switching models or worker pool sizes, frees previous model memory and clears cache.
+    Lazy-loads and caches the requested model:
+      - 'cohere-2b' (primary, CrispASR Vulkan Q4_K -> CPU -> tarteel-base fallback)
+      - 'cohere-nano' (fast alternative, CrispASR Vulkan Q8_0 -> CPU -> tarteel-base fallback)
+      - 'tarteel-base' (CTranslate2 INT8 fallback)
+      - 'tarteel-large-v3' (experimental)
     """
     global _CURRENT_MODEL_NAME, _WHISPER_STABLE_MODEL, _CURRENT_WORKERS
 
-    req_name = "tarteel-large-v3" if ("large" in (model_name or "").lower()) else "tarteel-base"
+    req_name = resolve_model_choice(model_name)
     active_workers = get_num_workers()
 
     if _WHISPER_STABLE_MODEL is not None and _CURRENT_MODEL_NAME == req_name and _CURRENT_WORKERS == active_workers:
@@ -334,23 +591,12 @@ def get_alignment_model(model_name: str = "tarteel-large-v3"):
 
     if _WHISPER_STABLE_MODEL is not None:
         logger.info(f"Reloading model: releasing '{_CURRENT_MODEL_NAME}' to initialize '{req_name}' with {active_workers} workers...")
-        _WHISPER_STABLE_MODEL = None
-        import gc
-        gc.collect()
-        if hasattr(torch, "mps") and torch.backends.mps.is_available():
-            try:
-                torch.mps.empty_cache()
-                logger.info("Cleared Apple Silicon MPS cache.")
-            except Exception as e:
-                logger.warning(f"Error clearing MPS cache: {e}")
-        if torch.cuda.is_available():
-            try:
-                torch.cuda.empty_cache()
-            except Exception:
-                pass
+        _release_cached_model()
 
     logger.info(f"Initializing alignment model: '{req_name}' with {active_workers} parallel workers...")
-    if req_name == "tarteel-large-v3":
+    if req_name in ("cohere-2b", "cohere-nano"):
+        _WHISPER_STABLE_MODEL = _load_cohere_model(req_name)
+    elif req_name == "tarteel-large-v3":
         _WHISPER_STABLE_MODEL = _load_tarteel_large_v3()
     else:
         _WHISPER_STABLE_MODEL = _load_tarteel_base()
@@ -364,20 +610,34 @@ def get_models_info() -> Dict[str, Any]:
     """Returns available models catalog, active model, and hardware recommendation."""
     rec = get_default_model_choice()
     info = CPU_CONFIG.get_info()
+    rt = get_cohere_runtime_info()
     models_list = []
     for m_id, m_meta in AVAILABLE_MODELS.items():
         m_copy = m_meta.copy()
         m_copy["recommended"] = (m_id == rec)
+        if m_id == "cohere-2b":
+            m_copy["available"] = rt["cohere_2b_available"]
+        elif m_id == "cohere-nano":
+            m_copy["available"] = rt["cohere_nano_available"]
+        else:
+            m_copy["available"] = True
         models_list.append(m_copy)
+
+    active_id = getattr(_WHISPER_STABLE_MODEL, "model_name", None) or _CURRENT_MODEL_NAME or rec
+    fallback_active = bool(getattr(_WHISPER_STABLE_MODEL, "is_fallback", False))
 
     return {
         "models": models_list,
-        "active_model": _CURRENT_MODEL_NAME or rec,
+        "active_model": active_id,
         "recommended_model": rec,
         "hardware_recommendation": rec,
         "device": DEVICE,
         "compute_type": COMPUTE_TYPE,
-        "device_name": info.get("cpu_model", "Apple Silicon")
+        "device_name": rt.get("vulkan_device") or info.get("cpu_model", "CPU"),
+        "vulkan_available": rt["vulkan_available"],
+        "vulkan_device": rt["vulkan_device"],
+        "crispasr_installed": rt["crispasr_installed"],
+        "fallback_active": fallback_active,
     }
 
 def trim_trailing_silence_rms(
@@ -602,6 +862,646 @@ def _extend_preamble_madd_tail(
     preamble_seg["duration_ms"] = max(100, new_end - int(preamble_seg["start_ms"]))
 
 
+def _refine_isolated_speech_bounds_rms(
+    rms_db_25ms: np.ndarray,
+    cand_start_ms: int,
+    cand_end_ms: int,
+    floor_ms: int,
+    ceil_ms: int,
+    frame_ms: int = 25,
+) -> Tuple[int, int]:
+    """
+    Refines an isolated phrase's [start_ms, end_ms] using local RMS energy so soft
+    opening consonants and sustained melodic Madd tails are preserved accurately.
+    """
+    safe_floor = max(0, int(floor_ms))
+    safe_ceil = max(safe_floor + 100, int(ceil_ms))
+    s_ms = max(safe_floor, min(safe_ceil - 40, int(cand_start_ms)))
+    e_ms = max(s_ms + 40, min(safe_ceil, int(cand_end_ms)))
+    if len(rms_db_25ms) < 8:
+        return s_ms, e_ms
+
+    n_frames = len(rms_db_25ms)
+    thresh = _local_pause_thresh_db(rms_db_25ms, safe_floor, safe_ceil, frame_ms=frame_ms, window_pad_ms=4000)
+
+    lo_idx = max(safe_floor // frame_ms, max(0, (s_ms - 500) // frame_ms))
+    hi_idx = min(n_frames, min(safe_ceil // frame_ms, (e_ms + 1200) // frame_ms))
+    seed_lo = max(lo_idx, (s_ms - 250) // frame_ms)
+    seed_hi = min(hi_idx, max(seed_lo + 1, (e_ms + 250) // frame_ms))
+
+    active_seed = [k for k in range(seed_lo, seed_hi) if rms_db_25ms[k] > thresh]
+    if not active_seed:
+        return s_ms, e_ms
+
+    # Walk backward from first active seed frame until >= 150ms silence or floor
+    first_active = active_seed[0]
+    quiet_run = 0
+    k = first_active - 1
+    while k >= lo_idx:
+        if rms_db_25ms[k] > thresh:
+            first_active = k
+            quiet_run = 0
+        else:
+            quiet_run += 1
+            if quiet_run >= 6:  # 150ms
+                break
+        k -= 1
+
+    # Walk forward from last active seed frame until >= 200ms silence or ceil
+    last_active = active_seed[-1]
+    quiet_run = 0
+    k = last_active + 1
+    while k < hi_idx:
+        if rms_db_25ms[k] > thresh:
+            last_active = k
+            quiet_run = 0
+        else:
+            quiet_run += 1
+            if quiet_run >= 8:  # 200ms
+                break
+        k += 1
+
+    ref_start = max(safe_floor, first_active * frame_ms - 60)
+    ref_end = min(safe_ceil, (last_active + 1) * frame_ms + 100)
+    if ref_end < ref_start + 80:
+        return s_ms, e_ms
+    return int(ref_start), int(ref_end)
+
+
+def _extend_leading_speech_onset(
+    ayah: Dict[str, Any],
+    rms_db_25ms: np.ndarray,
+    prev_end_ms: int,
+    frame_ms: int = 25,
+    max_back_ms: int = 2500,
+) -> bool:
+    """
+    Extends an Ayah's start_ms backward when Whisper begins mid-word on a sustained
+    opening Madd/Ghunnah after a clear breath pause (e.g. 'مَآ' or 'تَنزِيلًۭا').
+    Only fires when audio immediately before start_ms is continuously voiced AND a
+    clear silence run separates the onset from prev_end_ms.
+    """
+    segs = ayah.get("timeline_segments") or []
+    words = ayah.get("words") or []
+    if not segs or not words or len(rms_db_25ms) < 8:
+        return False
+
+    a_start = int(ayah["start_ms"])
+    a_end = int(ayah["end_ms"])
+    safe_prev = max(0, int(prev_end_ms))
+    if a_start - safe_prev < 300:
+        return False
+
+    thresh = _local_pause_thresh_db(rms_db_25ms, max(safe_prev, a_start - 3000), a_end, frame_ms=frame_ms)
+    start_idx = min(len(rms_db_25ms), max(0, a_start // frame_ms))
+    probe_lo = max(0, start_idx - 6)
+    if start_idx - probe_lo < 4:
+        return False
+    # Require continuous voicing immediately before start_ms (>= 4 of prior 6 frames = 100/150ms)
+    if int(np.sum(rms_db_25ms[probe_lo:start_idx] > thresh)) < 4:
+        return False
+
+    limit_idx = max(safe_prev // frame_ms, max(0, (a_start - max_back_ms) // frame_ms))
+    onset_idx = start_idx - 1
+    quiet_run = 0
+    found_pause = False
+    k = start_idx - 1
+    while k >= limit_idx:
+        if rms_db_25ms[k] > thresh:
+            onset_idx = k
+            quiet_run = 0
+        else:
+            quiet_run += 1
+            if quiet_run >= 8:  # >= 200ms clear separating silence
+                found_pause = True
+                break
+        k -= 1
+
+    # Also treat hitting start-of-file silence at index 0 as a valid boundary
+    if not found_pause and limit_idx == 0 and onset_idx > 0:
+        found_pause = True
+
+    if not found_pause:
+        return False
+
+    new_start_ms = max(safe_prev, onset_idx * frame_ms - 60)
+    if new_start_ms >= a_start - 150:
+        return False
+
+    segs[0]["start_ms"] = int(new_start_ms)
+    _sync_ayah_words_from_segments(ayah)
+    return True
+
+
+def _apply_recovered_ayah_span(
+    ayah: Dict[str, Any],
+    exp_words: List[str],
+    start_ms: int,
+    end_ms: int,
+    matched: bool,
+) -> None:
+    """Rebuilds an unmatched Ayah's words/segments proportionally inside [start_ms, end_ms]."""
+    num_words = len(exp_words)
+    if num_words == 0:
+        return
+    s_ms = max(0, int(start_ms))
+    e_ms = max(s_ms + 80 * num_words, int(end_ms))
+    span = float(e_ms - s_ms)
+    weights = [max(1, len(normalize_arabic(w))) for w in exp_words]
+    total_w = float(sum(weights))
+
+    cur_t = float(s_ms)
+    words_out: List[Dict[str, Any]] = []
+    segs_out: List[Dict[str, Any]] = []
+    for idx, w in enumerate(exp_words):
+        w_start = int(round(cur_t))
+        if idx == num_words - 1:
+            w_end = e_ms
+        else:
+            w_end = min(e_ms - 40 * (num_words - 1 - idx), max(w_start + 40, int(round(cur_t + span * (weights[idx] / total_w)))))
+        inv = {"start_ms": w_start, "end_ms": w_end, "is_repeat": False}
+        words_out.append({
+            "word_index": idx + 1,
+            "text_uthmani": w,
+            "start_ms": w_start,
+            "end_ms": w_end,
+            "matched": bool(matched),
+            "intervals": [inv],
+        })
+        segs_out.append({
+            "word_index": idx + 1,
+            "start_ms": w_start,
+            "end_ms": w_end,
+            "is_repeat": False,
+        })
+        cur_t = float(w_end)
+
+    ayah["words"] = words_out
+    ayah["timeline_segments"] = segs_out
+    ayah["start_ms"] = s_ms
+    ayah["end_ms"] = e_ms
+    ayah["duration_ms"] = max(100, e_ms - s_ms)
+
+
+def _match_tokens_in_window(
+    canonical_words: List[str],
+    candidate_words: List[Dict[str, Any]],
+    floor_sec: float,
+    ceil_sec: float,
+) -> Optional[Tuple[int, int, Dict[int, Dict[str, Any]]]]:
+    """
+    Matches canonical words of a missing Ayah against candidate ASR tokens inside
+    [floor_sec, ceil_sec]. Returns (start_ms, end_ms, matches_dict) if matched.
+    """
+    canon_entries = [
+        (idx + 1, _match_norm(w))
+        for idx, w in enumerate(canonical_words)
+        if _match_norm(w)
+    ]
+    if not canon_entries:
+        return None
+
+    win_tokens = [
+        w for w in candidate_words
+        if w["end"] > floor_sec - 0.15 and w["start"] < ceil_sec + 0.15
+    ]
+    if not win_tokens:
+        return None
+
+    N = len(canon_entries)
+    M = len(win_tokens)
+    sim = np.full((N, M), -1.0, dtype=np.float32)
+    for i, (_, c_norm) in enumerate(canon_entries):
+        for j, tw in enumerate(win_tokens):
+            t_norm = _match_norm(tw["word"])
+            if not t_norm:
+                continue
+            if c_norm == t_norm:
+                sim[i, j] = 2.0
+            elif len(c_norm) <= 2 or len(t_norm) <= 2:
+                # Short Muqatta'at / particles require exact match to avoid false positives
+                sim[i, j] = -1.0
+            else:
+                r = fuzz.ratio(c_norm, t_norm)
+                if r >= 72:
+                    sim[i, j] = 1.0 + (r - 72.0) / 28.0
+
+    dp = needleman_wunsch_dp(sim, gap_penalty=-0.5)
+    pairs = backtrack_alignment(dp, sim, gap_penalty=-0.5)
+    good_matches: Dict[int, Dict[str, Any]] = {}
+    for c_i, t_j in pairs:
+        if sim[c_i, t_j] >= 1.0:
+            w_idx = canon_entries[c_i][0]
+            good_matches[w_idx] = win_tokens[t_j]
+
+    if not good_matches:
+        return None
+
+    matched_list = list(good_matches.values())
+    m_start = max(int(round(floor_sec * 1000)), int(round(min(m["start"] for m in matched_list) * 1000)))
+    m_end = min(int(round(ceil_sec * 1000)), int(round(max(m["end"] for m in matched_list) * 1000)))
+    if m_end <= m_start:
+        return None
+    return m_start, m_end, good_matches
+
+
+def _recover_unmatched_ayahs(
+    aligned_ayahs_output: List[Dict[str, Any]],
+    ayah_matched_t: Dict[int, List[int]],
+    audio_np: np.ndarray,
+    sr: int,
+    rms_db_25ms: np.ndarray,
+    whisper_model: Any,
+    head_words: Optional[List[Dict[str, Any]]] = None,
+    preamble_end_ms: int = 0,
+    total_duration_ms: Optional[int] = None,
+) -> None:
+    """
+    Recovers completely unmatched Ayahs (especially short isolated opening Muqatta'at
+    like 'طه', 'يس', 'الم', 'ق', 'ص', 'ن' that Whisper skips on full chunks) by scanning
+    the bounded acoustic gap [floor_ms, ceil_ms] with cached Stage 1 VAD words and/or
+    fresh Silero VAD + Whisper transcription, then refining onset and Madd tail via RMS.
+    """
+    n_ayahs = len(aligned_ayahs_output)
+    if n_ayahs == 0:
+        return
+    if total_duration_ms is None:
+        total_duration_ms = int(round((len(audio_np) / float(sr)) * 1000)) if sr > 0 else 0
+
+    i = 0
+    while i < n_ayahs:
+        a_num = aligned_ayahs_output[i]["ayah_number"]
+        if ayah_matched_t.get(a_num):
+            i += 1
+            continue
+
+        run_s = i
+        while i < n_ayahs and not ayah_matched_t.get(aligned_ayahs_output[i]["ayah_number"]):
+            i += 1
+        run_e = i - 1
+
+        floor_ms = aligned_ayahs_output[run_s - 1]["end_ms"] if run_s > 0 else max(0, int(preamble_end_ms))
+        ceil_ms = aligned_ayahs_output[run_e + 1]["start_ms"] if run_e + 1 < n_ayahs else int(total_duration_ms)
+        if ceil_ms <= floor_ms + 200:
+            continue
+
+        floor_sec = float(floor_ms) / 1000.0
+        ceil_sec = float(ceil_ms) / 1000.0
+        run_len = run_e - run_s + 1
+
+        # Case A: Single unmatched Ayah — fast path using cached Stage 1 opening VAD words
+        if run_len == 1:
+            ayah = aligned_ayahs_output[run_s]
+            exp_words = [w["text_uthmani"] for w in ayah["words"]]
+            recovered = False
+
+            if head_words:
+                match_res = _match_tokens_in_window(exp_words, head_words, floor_sec, ceil_sec)
+                if match_res is not None:
+                    m_start, m_end, good_matches = match_res
+                    ref_s, ref_e = _refine_isolated_speech_bounds_rms(
+                        rms_db_25ms, m_start, m_end, floor_ms, ceil_ms
+                    )
+                    if len(exp_words) == 1:
+                        _apply_recovered_ayah_span(ayah, exp_words, ref_s, ref_e, matched=True)
+                    else:
+                        rebuilt = build_reconciled_ayah_words(exp_words, good_matches, ref_s, ref_e)
+                        for w in rebuilt:
+                            w["intervals"] = [{"start_ms": w["start_ms"], "end_ms": w["end_ms"], "is_repeat": False}]
+                        ayah["words"] = rebuilt
+                        ayah["timeline_segments"] = [
+                            {"word_index": w["word_index"], "start_ms": w["start_ms"], "end_ms": w["end_ms"], "is_repeat": False}
+                            for w in rebuilt
+                        ]
+                        ayah["start_ms"] = max(floor_ms, min(ref_s, rebuilt[0]["start_ms"]))
+                        ayah["end_ms"] = min(ceil_ms, max(ref_e, rebuilt[-1]["end_ms"]))
+                        ayah["duration_ms"] = max(100, ayah["end_ms"] - ayah["start_ms"])
+                    logger.info(
+                        f"Recovered unmatched Ayah {ayah['ayah_number']} from opening VAD words: "
+                        f"[{ayah['start_ms']}ms - {ayah['end_ms']}ms] ({ayah['duration_ms']}ms)"
+                    )
+                    recovered = True
+
+            if not recovered and whisper_model is not None and len(audio_np) > 0:
+                gap_s_idx = max(0, int(round(floor_sec * sr)))
+                gap_e_idx = min(len(audio_np), int(round(ceil_sec * sr)))
+                gap_audio = audio_np[gap_s_idx:gap_e_idx]
+                vad_windows: List[Tuple[float, float]] = []
+                gap_tokens: List[Dict[str, Any]] = []
+                try:
+                    vad_model, vad_utils = get_vad_model()
+                    get_speech_ts = vad_utils["get_speech_timestamps"]
+                    vad_segs = get_speech_ts(
+                        torch.from_numpy(np.ascontiguousarray(gap_audio)),
+                        vad_model,
+                        sampling_rate=sr,
+                        return_seconds=True,
+                    )
+                    gap_dur = float(len(gap_audio)) / float(sr)
+                    for seg in vad_segs:
+                        ws = max(0.0, float(seg["start"]) - 0.12)
+                        we = min(gap_dur, float(seg["end"]) + 0.12)
+                        if we - ws >= 0.25:
+                            vad_windows.append((floor_sec + ws, floor_sec + we))
+                            sl = gap_audio[int(round(ws * sr)) : int(round(we * sr))]
+                            segs, _ = whisper_model.transcribe_original(
+                                sl,
+                                language="ar",
+                                word_timestamps=True,
+                                condition_on_previous_text=False,
+                            )
+                            for s in segs:
+                                for w in getattr(s, "words", []) or []:
+                                    wt = str(getattr(w, "word", "")).strip()
+                                    if wt:
+                                        gap_tokens.append({
+                                            "word": wt,
+                                            "start": floor_sec + ws + float(w.start),
+                                            "end": floor_sec + ws + float(w.end),
+                                        })
+                except Exception as e:
+                    logger.warning(f"Gap VAD recovery failed for Ayah {ayah['ayah_number']}: {e}")
+
+                if gap_tokens:
+                    match_res = _match_tokens_in_window(exp_words, gap_tokens, floor_sec, ceil_sec)
+                    if match_res is not None:
+                        m_start, m_end, good_matches = match_res
+                        ref_s, ref_e = _refine_isolated_speech_bounds_rms(
+                            rms_db_25ms, m_start, m_end, floor_ms, ceil_ms
+                        )
+                        if len(exp_words) == 1:
+                            _apply_recovered_ayah_span(ayah, exp_words, ref_s, ref_e, matched=True)
+                        else:
+                            rebuilt = build_reconciled_ayah_words(exp_words, good_matches, ref_s, ref_e)
+                            for w in rebuilt:
+                                w["intervals"] = [{"start_ms": w["start_ms"], "end_ms": w["end_ms"], "is_repeat": False}]
+                            ayah["words"] = rebuilt
+                            ayah["timeline_segments"] = [
+                                {"word_index": w["word_index"], "start_ms": w["start_ms"], "end_ms": w["end_ms"], "is_repeat": False}
+                                for w in rebuilt
+                            ]
+                            ayah["start_ms"] = max(floor_ms, min(ref_s, rebuilt[0]["start_ms"]))
+                            ayah["end_ms"] = min(ceil_ms, max(ref_e, rebuilt[-1]["end_ms"]))
+                            ayah["duration_ms"] = max(100, ayah["end_ms"] - ayah["start_ms"])
+                        logger.info(
+                            f"Recovered unmatched Ayah {ayah['ayah_number']} via gap VAD+Whisper: "
+                            f"[{ayah['start_ms']}ms - {ayah['end_ms']}ms] ({ayah['duration_ms']}ms)"
+                        )
+                        recovered = True
+
+                # Isolated VAD fallback if Whisper couldn't transcribe a very short utterance (e.g. 'ص', 'ق', 'ن')
+                if not recovered and vad_windows:
+                    # Prefer a phrase separated from ceil_sec (avoiding clipped next-ayah onset)
+                    isolated = [vw for vw in vad_windows if vw[1] <= ceil_sec - 0.35]
+                    if len(isolated) == 1:
+                        vw_s, vw_e = isolated[0]
+                        ref_s, ref_e = _refine_isolated_speech_bounds_rms(
+                            rms_db_25ms,
+                            int(round(vw_s * 1000)),
+                            int(round(vw_e * 1000)),
+                            floor_ms,
+                            ceil_ms,
+                        )
+                        _apply_recovered_ayah_span(ayah, exp_words, ref_s, ref_e, matched=False)
+                        logger.info(
+                            f"Anchored unmatched Ayah {ayah['ayah_number']} to isolated VAD segment: "
+                            f"[{ayah['start_ms']}ms - {ayah['end_ms']}ms] ({ayah['duration_ms']}ms)"
+                        )
+                        recovered = True
+
+            if not recovered:
+                _apply_recovered_ayah_span(ayah, exp_words, floor_ms, ceil_ms, matched=False)
+                logger.warning(
+                    f"Fallback bounded placement for unmatched Ayah {ayah['ayah_number']}: "
+                    f"[{ayah['start_ms']}ms - {ayah['end_ms']}ms]"
+                )
+        else:
+            # Multi-ayah unmatched run: distribute proportionally within [floor_ms, ceil_ms]
+            run_weights = [
+                max(1, sum(max(1, len(normalize_arabic(w["text_uthmani"]))) for w in aligned_ayahs_output[k]["words"]))
+                for k in range(run_s, run_e + 1)
+            ]
+            tot_w = float(sum(run_weights))
+            cur_t = float(floor_ms)
+            for rel, k in enumerate(range(run_s, run_e + 1)):
+                a_start = int(round(cur_t))
+                if k == run_e:
+                    a_end = ceil_ms
+                else:
+                    a_end = int(round(cur_t + (ceil_ms - floor_ms) * (run_weights[rel] / tot_w)))
+                exp_words = [w["text_uthmani"] for w in aligned_ayahs_output[k]["words"]]
+                _apply_recovered_ayah_span(aligned_ayahs_output[k], exp_words, a_start, a_end, matched=False)
+                cur_t = float(a_end)
+
+
+def _voiced_ratio_ms(
+    rms_db_25ms: np.ndarray,
+    start_ms: int,
+    end_ms: int,
+    thresh_db: float,
+    frame_ms: int = 25,
+) -> float:
+    """Returns the fraction of 25ms frames inside [start_ms, end_ms] above thresh_db."""
+    if len(rms_db_25ms) == 0 or end_ms <= start_ms:
+        return 0.0
+    i_s = max(0, int(start_ms) // frame_ms)
+    i_e = min(len(rms_db_25ms), max(i_s + 1, int(end_ms) // frame_ms))
+    if i_e <= i_s:
+        return 0.0
+    return float(np.mean(rms_db_25ms[i_s:i_e] > thresh_db))
+
+
+def _scan_gap_with_vad_whisper(
+    audio_np: np.ndarray,
+    sr: int,
+    floor_sec: float,
+    ceil_sec: float,
+    whisper_model: Any,
+) -> Tuple[List[Tuple[float, float]], List[Dict[str, Any]]]:
+    """Runs Silero VAD + Whisper inside [floor_sec, ceil_sec], returning (vad_windows, tokens)."""
+    vad_windows: List[Tuple[float, float]] = []
+    gap_tokens: List[Dict[str, Any]] = []
+    if whisper_model is None or len(audio_np) == 0 or ceil_sec <= floor_sec + 0.2:
+        return vad_windows, gap_tokens
+    gap_s_idx = max(0, int(round(floor_sec * sr)))
+    gap_e_idx = min(len(audio_np), int(round(ceil_sec * sr)))
+    gap_audio = audio_np[gap_s_idx:gap_e_idx]
+    gap_dur = float(len(gap_audio)) / float(sr)
+    if gap_dur < 0.2:
+        return vad_windows, gap_tokens
+    try:
+        vad_model, vad_utils = get_vad_model()
+        get_speech_ts = vad_utils["get_speech_timestamps"]
+        vad_segs = get_speech_ts(
+            torch.from_numpy(np.ascontiguousarray(gap_audio)),
+            vad_model,
+            sampling_rate=sr,
+            return_seconds=True,
+        )
+        for seg in vad_segs:
+            ws = max(0.0, float(seg["start"]) - 0.12)
+            we = min(gap_dur, float(seg["end"]) + 0.12)
+            if we - ws >= 0.25:
+                vad_windows.append((floor_sec + ws, floor_sec + we))
+                sl = gap_audio[int(round(ws * sr)) : int(round(we * sr))]
+                segs, _ = whisper_model.transcribe_original(
+                    sl,
+                    language="ar",
+                    word_timestamps=True,
+                    condition_on_previous_text=False,
+                )
+                for s in segs:
+                    for w in getattr(s, "words", []) or []:
+                        wt = str(getattr(w, "word", "")).strip()
+                        if wt:
+                            gap_tokens.append({
+                                "word": wt,
+                                "start": floor_sec + ws + float(w.start),
+                                "end": floor_sec + ws + float(w.end),
+                            })
+    except Exception as e:
+        logger.warning(f"Gap VAD scan failed for [{floor_sec:.2f}s - {ceil_sec:.2f}s]: {e}")
+    return vad_windows, gap_tokens
+
+
+def _relocate_ghost_matched_ayahs(
+    aligned_ayahs_output: List[Dict[str, Any]],
+    audio_np: np.ndarray,
+    sr: int,
+    rms_db_25ms: np.ndarray,
+    whisper_model: Any,
+    head_words: Optional[List[Dict[str, Any]]] = None,
+    preamble_end_ms: int = 0,
+    total_duration_ms: Optional[int] = None,
+    frame_ms: int = 25,
+) -> None:
+    """
+    Detects and relocates Whisper ghost/misplaced Ayah matches — e.g. when Whisper skips
+    a short isolated opening Muqatta'at like 'طه' and hallucinates it inside the silence
+    right before Ayah 2 (leaving Ayah 1 with ~0% voiced energy or stranding the real
+    utterance earlier in [preamble_end_ms, ayah1_start_ms]).
+    """
+    n_ayahs = len(aligned_ayahs_output)
+    if n_ayahs == 0 or len(rms_db_25ms) < 8:
+        return
+    if total_duration_ms is None:
+        total_duration_ms = len(rms_db_25ms) * frame_ms
+
+    for idx, ayah in enumerate(aligned_ayahs_output):
+        a_start = int(ayah["start_ms"])
+        a_end = int(ayah["end_ms"])
+        floor_ms = int(aligned_ayahs_output[idx - 1]["end_ms"]) if idx > 0 else max(0, int(preamble_end_ms))
+        ceil_ms = int(aligned_ayahs_output[idx + 1]["start_ms"]) if idx + 1 < n_ayahs else int(total_duration_ms)
+        if ceil_ms <= floor_ms + 250:
+            continue
+
+        thresh = _local_pause_thresh_db(
+            rms_db_25ms,
+            max(0, floor_ms - 1000),
+            min(len(rms_db_25ms) * frame_ms, ceil_ms + 1000),
+            frame_ms=frame_ms,
+        )
+        vr = _voiced_ratio_ms(rms_db_25ms, a_start, a_end, thresh, frame_ms=frame_ms)
+
+        is_ghost = (vr < 0.25)
+        is_misplaced_opening = False
+        if not is_ghost and idx == 0 and len(ayah.get("words") or []) <= 2 and (a_start - floor_ms) >= 800:
+            pre_s = max(0, floor_ms // frame_ms)
+            pre_e = min(len(rms_db_25ms), a_start // frame_ms)
+            pre_voiced_ms = int(np.sum(rms_db_25ms[pre_s:pre_e] > thresh)) * frame_ms if pre_e > pre_s else 0
+            if pre_voiced_ms >= 350:
+                is_misplaced_opening = True
+
+        if not (is_ghost or is_misplaced_opening):
+            continue
+
+        search_floor_ms = floor_ms
+        search_ceil_ms = ceil_ms if is_ghost else max(floor_ms + 250, a_start - 150)
+        if search_ceil_ms <= search_floor_ms + 200:
+            continue
+
+        search_floor_sec = float(search_floor_ms) / 1000.0
+        search_ceil_sec = float(search_ceil_ms) / 1000.0
+        exp_words = [w["text_uthmani"] for w in ayah["words"]]
+        relocated: Optional[Tuple[int, int, bool, Optional[Dict[int, Dict[str, Any]]]]] = None
+
+        # 1. Fast path: check cached Stage 1 opening VAD words
+        if head_words:
+            match_res = _match_tokens_in_window(exp_words, head_words, search_floor_sec, search_ceil_sec)
+            if match_res is not None:
+                m_start, m_end, good_matches = match_res
+                ref_s, ref_e = _refine_isolated_speech_bounds_rms(
+                    rms_db_25ms, m_start, m_end, search_floor_ms, search_ceil_ms, frame_ms=frame_ms
+                )
+                ref_vr = _voiced_ratio_ms(rms_db_25ms, ref_s, ref_e, thresh, frame_ms=frame_ms)
+                if ref_vr >= 0.40 and (is_misplaced_opening or ref_vr > vr + 0.25):
+                    relocated = (ref_s, ref_e, True, good_matches)
+
+        # 2. Fresh Silero VAD + Whisper scan inside the bounded gap
+        if relocated is None and whisper_model is not None and len(audio_np) > 0:
+            vad_windows, gap_tokens = _scan_gap_with_vad_whisper(
+                audio_np, sr, search_floor_sec, search_ceil_sec, whisper_model
+            )
+            if gap_tokens:
+                match_res = _match_tokens_in_window(exp_words, gap_tokens, search_floor_sec, search_ceil_sec)
+                if match_res is not None:
+                    m_start, m_end, good_matches = match_res
+                    ref_s, ref_e = _refine_isolated_speech_bounds_rms(
+                        rms_db_25ms, m_start, m_end, search_floor_ms, search_ceil_ms, frame_ms=frame_ms
+                    )
+                    ref_vr = _voiced_ratio_ms(rms_db_25ms, ref_s, ref_e, thresh, frame_ms=frame_ms)
+                    if ref_vr >= 0.40 and (is_misplaced_opening or ref_vr > vr + 0.25):
+                        relocated = (ref_s, ref_e, True, good_matches)
+
+            # 3. Sole isolated VAD phrase fallback when existing match is pure silence (vr < 0.15)
+            if relocated is None and is_ghost and vr < 0.15 and vad_windows:
+                isolated = [vw for vw in vad_windows if vw[1] <= search_ceil_sec - 0.30]
+                if len(isolated) == 1:
+                    vw_s, vw_e = isolated[0]
+                    ref_s, ref_e = _refine_isolated_speech_bounds_rms(
+                        rms_db_25ms,
+                        int(round(vw_s * 1000)),
+                        int(round(vw_e * 1000)),
+                        search_floor_ms,
+                        search_ceil_ms,
+                        frame_ms=frame_ms,
+                    )
+                    ref_vr = _voiced_ratio_ms(rms_db_25ms, ref_s, ref_e, thresh, frame_ms=frame_ms)
+                    if ref_vr >= 0.40:
+                        relocated = (ref_s, ref_e, False, None)
+
+        if relocated is None:
+            continue
+
+        ref_s, ref_e, is_matched, good_matches = relocated
+        if len(exp_words) == 1 or not good_matches:
+            _apply_recovered_ayah_span(ayah, exp_words, ref_s, ref_e, matched=is_matched)
+        else:
+            rebuilt = build_reconciled_ayah_words(exp_words, good_matches, ref_s, ref_e)
+            for w in rebuilt:
+                w["intervals"] = [{"start_ms": w["start_ms"], "end_ms": w["end_ms"], "is_repeat": False}]
+            ayah["words"] = rebuilt
+            ayah["timeline_segments"] = [
+                {"word_index": w["word_index"], "start_ms": w["start_ms"], "end_ms": w["end_ms"], "is_repeat": False}
+                for w in rebuilt
+            ]
+            ayah["start_ms"] = max(search_floor_ms, min(ref_s, rebuilt[0]["start_ms"]))
+            ayah["end_ms"] = min(search_ceil_ms, max(ref_e, rebuilt[-1]["end_ms"]))
+            ayah["duration_ms"] = max(100, ayah["end_ms"] - ayah["start_ms"])
+
+        logger.info(
+            f"Relocated ghost/misplaced Ayah {ayah['ayah_number']} "
+            f"[{a_start}ms - {a_end}ms] (voiced={vr:.0%}) -> "
+            f"[{ayah['start_ms']}ms - {ayah['end_ms']}ms] ({ayah['duration_ms']}ms)"
+        )
+
+        # If relocating freed up audio before the next Ayah (e.g. Ayah 2 onset clipped by stolen 'طه'), snap it back
+        if idx + 1 < n_ayahs:
+            _extend_leading_speech_onset(
+                aligned_ayahs_output[idx + 1], rms_db_25ms, prev_end_ms=ayah["end_ms"], frame_ms=frame_ms
+            )
+
+
 def _refine_ayah_boundaries_with_pauses(
     aligned_ayahs_output: List[Dict[str, Any]],
     audio_np: np.ndarray,
@@ -635,6 +1535,13 @@ def _refine_ayah_boundaries_with_pauses(
             continue
 
         thresh = _local_pause_thresh_db(rms_db_25ms, a_start, a_end, frame_ms=frame_ms)
+
+        # 0. Capture delayed Whisper onset on sustained opening Madd/Ghunnah after a clear pause
+        prev_end_ms = int(aligned_ayahs_output[idx - 1]["end_ms"]) if idx > 0 else 0
+        if _extend_leading_speech_onset(ayah, rms_db_25ms, prev_end_ms=prev_end_ms, frame_ms=frame_ms):
+            segs = ayah["timeline_segments"]
+            a_start = int(ayah["start_ms"])
+            a_end = int(ayah["end_ms"])
 
         # 1. Trim genuine leading silence (including brief leaked tail + pause >= 225ms) at start_ms
         max_lead_trim_ms = min(3000, int((a_end - a_start) * 0.45))
@@ -791,24 +1698,55 @@ def build_reconciled_ayah_words(
                     }
             else:
                 # Completely unmatched Ayah fallback
-                base_start = 0 if ayah_start_limit is None else ayah_start_limit
-                step = 350
-                for k_idx in range(num_words):
-                    words_out[k_idx] = {
-                        "word_index": k_idx + 1,
-                        "text_uthmani": canonical_words[k_idx],
-                        "start_ms": int(base_start + k_idx * step),
-                        "end_ms": int(base_start + (k_idx + 1) * step),
-                        "matched": False
-                    }
+                base_start = 0 if ayah_start_limit is None else int(ayah_start_limit)
+                if ayah_end_limit is not None and int(ayah_end_limit) > base_start:
+                    span = float(int(ayah_end_limit) - base_start)
+                    sub_chars = [max(1, len(canonical_words[k])) for k in range(num_words)]
+                    tot_chars = float(sum(sub_chars))
+                    cur_t = float(base_start)
+                    for k_idx in range(num_words):
+                        w_start = int(round(cur_t))
+                        if k_idx == num_words - 1:
+                            w_end = int(ayah_end_limit)
+                        else:
+                            w_end = max(w_start + 40, int(round(cur_t + span * (sub_chars[k_idx] / tot_chars))))
+                        words_out[k_idx] = {
+                            "word_index": k_idx + 1,
+                            "text_uthmani": canonical_words[k_idx],
+                            "start_ms": w_start,
+                            "end_ms": w_end,
+                            "matched": False
+                        }
+                        cur_t = float(w_end)
+                else:
+                    step = 350
+                    for k_idx in range(num_words):
+                        words_out[k_idx] = {
+                            "word_index": k_idx + 1,
+                            "text_uthmani": canonical_words[k_idx],
+                            "start_ms": int(base_start + k_idx * step),
+                            "end_ms": int(base_start + (k_idx + 1) * step),
+                            "matched": False
+                        }
 
-    # 3. Strictly monotonic non-overlapping smoothing
+    # 3. Strictly monotonic non-overlapping smoothing (guarantees start_ms < end_ms for every word)
     res: List[Dict[str, Any]] = [w for w in words_out if w is not None]
+    for w in res:
+        if w["end_ms"] < w["start_ms"] + 40:
+            w["end_ms"] = w["start_ms"] + 40
     for i in range(len(res) - 1):
         if res[i]["end_ms"] > res[i + 1]["start_ms"]:
-            mid = (res[i]["end_ms"] + res[i + 1]["start_ms"]) // 2
-            res[i]["end_ms"] = max(res[i]["start_ms"] + 40, mid)
-            res[i + 1]["start_ms"] = res[i]["end_ms"]
+            lo = res[i]["start_ms"] + 40
+            hi = res[i + 1]["end_ms"] - 40
+            if hi >= lo:
+                mid = (res[i]["end_ms"] + res[i + 1]["start_ms"]) // 2
+                split = max(lo, min(hi, mid))
+                res[i]["end_ms"] = split
+                res[i + 1]["start_ms"] = split
+            else:
+                res[i + 1]["start_ms"] = res[i]["end_ms"]
+                if res[i + 1]["end_ms"] < res[i + 1]["start_ms"] + 40:
+                    res[i + 1]["end_ms"] = res[i + 1]["start_ms"] + 40
 
     return res
 
@@ -1056,6 +1994,26 @@ def extract_ayah_repetitions_and_timeline(
             })
         timeline_segments.sort(key=lambda s: s['start_ms'])
 
+    # Enforce strictly valid non-overlapping timeline segments before micro-gap bridging
+    for s in timeline_segments:
+        if s['end_ms'] < s['start_ms'] + 40:
+            s['end_ms'] = s['start_ms'] + 40
+    for i in range(len(timeline_segments) - 1):
+        cur_s = timeline_segments[i]
+        nxt_s = timeline_segments[i + 1]
+        if cur_s['end_ms'] > nxt_s['start_ms']:
+            lo = cur_s['start_ms'] + 40
+            hi = nxt_s['end_ms'] - 40
+            if hi >= lo:
+                mid = (cur_s['end_ms'] + nxt_s['start_ms']) // 2
+                split = max(lo, min(hi, mid))
+                cur_s['end_ms'] = split
+                nxt_s['start_ms'] = split
+            else:
+                nxt_s['start_ms'] = cur_s['end_ms']
+                if nxt_s['end_ms'] < nxt_s['start_ms'] + 40:
+                    nxt_s['end_ms'] = nxt_s['start_ms'] + 40
+
     # Micro-gap bridging between consecutive segments:
     # If gap is <= 350ms, stretch segment end_ms to meet next segment start_ms so highlights never flicker
     for i in range(len(timeline_segments) - 1):
@@ -1064,6 +2022,17 @@ def extract_ayah_repetitions_and_timeline(
         gap = nxt_s['start_ms'] - cur_s['end_ms']
         if 0 < gap <= 350:
             cur_s['end_ms'] = nxt_s['start_ms']
+
+    # Rebuild word_intervals from the cleaned timeline_segments so word and segment bounds never drift
+    word_intervals = {i: [] for i in range(K)}
+    for s in timeline_segments:
+        c_idx = s['word_index'] - 1
+        if 0 <= c_idx < K:
+            word_intervals[c_idx].append({
+                'start_ms': s['start_ms'],
+                'end_ms': s['end_ms'],
+                'is_repeat': s['is_repeat'],
+            })
 
     for i, w in enumerate(reconciled_words):
         invs = word_intervals.get(i, [])
@@ -1638,7 +2607,7 @@ def run_alignment_pipeline(
     end_ayah: Optional[int] = None,
     expect_istiadha: bool = True,
     expect_basmala: bool = True,
-    model_choice: str = "tarteel-large-v3"
+    model_choice: str = "cohere-2b"
 ) -> Dict[str, Any]:
     """
     Executes the Global Dynamic Programming Forced Alignment Architecture:
@@ -1675,10 +2644,16 @@ def run_alignment_pipeline(
     if audio_np.ndim > 1:
         audio_np = audio_np.mean(axis=1)
 
-    req_model = "tarteel-large-v3" if ("large" in (model_choice or "").lower()) else "tarteel-base"
-    model_info = AVAILABLE_MODELS.get(req_model, AVAILABLE_MODELS["tarteel-large-v3"])
+    req_model = resolve_model_choice(model_choice)
+    model_info = AVAILABLE_MODELS.get(req_model, AVAILABLE_MODELS["tarteel-base"])
     notify("model_load", 10, f"Loading {model_info['name']} ({model_info['params']}) on {DEVICE.upper()} ({COMPUTE_TYPE})...")
     whisper_model = get_alignment_model(req_model)
+    actual_model = getattr(whisper_model, "model_name", req_model)
+    actual_model_info = AVAILABLE_MODELS.get(actual_model, model_info)
+    actual_device = getattr(whisper_model, "device_label", DEVICE)
+    actual_compute = getattr(whisper_model, "compute_type", COMPUTE_TYPE)
+    if getattr(whisper_model, "is_fallback", False):
+        notify("model_load", 12, f"'{req_model}' unavailable — automatically fell back to {actual_model_info['name']} ({actual_device.upper()}).")
 
     # Pre-warm numba DP functions
     dummy_sim = np.eye(2, dtype=np.float32)
@@ -1692,6 +2667,7 @@ def run_alignment_pipeline(
     }
 
     # Stage 1: Inspect opening audio (up to first 35 seconds) for Isti'adha / Basmala
+    head_words: List[Dict[str, Any]] = []
     rec_offset_sec = recitation_start_sec or 0.0
     is_basmala_preamble_context = (surah_number > 1 or start_a > 1)
     need_istiadha = bool(expect_istiadha)
@@ -1742,27 +2718,33 @@ def run_alignment_pipeline(
         except Exception as e:
             logger.warning(f"Error inspecting preambles: {e}")
 
-    # Stage 2: Transcribe Full Recitation Audio with faster-whisper
-    # Auto-partition long audio into rolling 60s-90s sub-chunks to eliminate Whisper attention drift
+    # Stage 2: Transcribe Full Recitation Audio
+    # Whisper uses 60s-90s rolling sub-chunks across parallel CPU workers;
+    # CrispASR Cohere auto-chunks internally at 35s, so larger 180s slices give
+    # smooth SSE progress updates with minimal overlap and zero GPU contention.
+    is_crispasr = getattr(whisper_model, "model_type", "") == "crispasr"
     all_transcribed_words = []
-    num_workers = get_num_workers()
+    num_workers = 1 if is_crispasr else get_num_workers()
 
     parallel_tasks = []
-    target_subchunk_sec = 75.0
-    subchunk_overlap_sec = 2.5
+    target_subchunk_sec = 180.0 if is_crispasr else 75.0
+    max_single_chunk_sec = 210.0 if is_crispasr else 90.0
+    quiet_search_lo = 155.0 if is_crispasr else 62.0
+    quiet_search_hi = 195.0 if is_crispasr else 82.0
+    subchunk_overlap_sec = 2.0 if is_crispasr else 2.5
 
     def append_range_subchunks(range_s: float, range_e: float) -> None:
         cur_t = range_s
         while cur_t < range_e:
             nominal_end = cur_t + target_subchunk_sec
-            if range_e - cur_t <= 90.0 or nominal_end >= range_e:
+            if range_e - cur_t <= max_single_chunk_sec or nominal_end >= range_e:
                 sub_e = range_e
             else:
                 sub_e = _find_quiet_cut_sec(
                     audio_np,
                     sr,
-                    cur_t + 62.0,
-                    min(range_e - 10.0, cur_t + 82.0),
+                    cur_t + quiet_search_lo,
+                    min(range_e - 10.0, cur_t + quiet_search_hi),
                     fallback_sec=nominal_end,
                 )
             s_idx = int(cur_t * sr)
@@ -1872,7 +2854,7 @@ def run_alignment_pipeline(
     for a_idx, a in enumerate(canonical_ayahs):
         a_num = a["number_in_surah"]
         for w_idx, w in enumerate(a["words"]):
-            norm = normalize_arabic(w)
+            norm = _match_norm(w)
             if norm:  # skip pure waqf marks during similarity alignment
                 canon_flat.append({
                     "ayah_idx": a_idx,
@@ -1891,7 +2873,7 @@ def run_alignment_pipeline(
     for i in range(N):
         c_w = canon_flat[i]["norm"]
         for j in range(M):
-            t_w = normalize_arabic(all_transcribed_words[j]["word"])
+            t_w = _match_norm(all_transcribed_words[j]["word"])
             if c_w == t_w:
                 sim_matrix[i, j] = 2.0
             elif abs(len(c_w) - len(t_w)) <= 3:
@@ -2030,9 +3012,36 @@ def run_alignment_pipeline(
             {"current_ayah": a_num, "total_ayahs": total_ayahs}
         )
 
-    # Sort in Quranic sequence and refine inter-ayah pauses at boundaries
+    # Sort in Quranic sequence, recover any completely unmatched Ayahs (e.g. skipped Muqatta'at like 'طه'),
+    # and refine inter-ayah pauses at boundaries
     aligned_ayahs_output.sort(key=lambda x: x["ayah_number"])
+    preamble_floor_ms = int(round(rec_offset_sec * 1000))
+    if preamble_meta["has_basmala"] and preamble_meta["basmala"]:
+        preamble_floor_ms = max(preamble_floor_ms, int(preamble_meta["basmala"]["end_ms"]))
+    elif preamble_meta["has_istiadha"] and preamble_meta["istiadha"]:
+        preamble_floor_ms = max(preamble_floor_ms, int(preamble_meta["istiadha"]["end_ms"]))
+    _recover_unmatched_ayahs(
+        aligned_ayahs_output=aligned_ayahs_output,
+        ayah_matched_t=ayah_matched_t,
+        audio_np=audio_np,
+        sr=sr,
+        rms_db_25ms=rms_db_25ms,
+        whisper_model=whisper_model,
+        head_words=head_words,
+        preamble_end_ms=preamble_floor_ms,
+        total_duration_ms=int(round(total_audio_duration_sec * 1000)),
+    )
     _refine_ayah_boundaries_with_pauses(aligned_ayahs_output, audio_np, sr, rms_db_25ms=rms_db_25ms)
+    _relocate_ghost_matched_ayahs(
+        aligned_ayahs_output=aligned_ayahs_output,
+        audio_np=audio_np,
+        sr=sr,
+        rms_db_25ms=rms_db_25ms,
+        whisper_model=whisper_model,
+        head_words=head_words,
+        preamble_end_ms=preamble_floor_ms,
+        total_duration_ms=int(round(total_audio_duration_sec * 1000)),
+    )
 
     # Stage 4b: Recover & force-align any missed preamble inside the isolated pre-Ayah-1 window
     first_ayah_start_ms = aligned_ayahs_output[0]["start_ms"] if aligned_ayahs_output else 0
@@ -2160,10 +3169,12 @@ def run_alignment_pipeline(
         "is_partial": (start_a > 1 or end_a < surah_total_ayahs),
         "total_duration_ms": int(round(total_audio_duration_sec * 1000)),
         "parts_processed": total_chunks,
-        "model_used": f"{model_info['hf_repo']} ({model_info['name']})",
-        "model_choice": req_model,
-        "device": DEVICE,
-        "compute_type": COMPUTE_TYPE,
+        "model_used": f"{actual_model_info['hf_repo']} ({actual_model_info['name']})",
+        "model_choice": actual_model,
+        "requested_model_choice": req_model,
+        "fallback_used": bool(getattr(whisper_model, "is_fallback", False)),
+        "device": actual_device,
+        "compute_type": actual_compute,
         "preamble": preamble_meta,
         "ayahs": aligned_ayahs_output
     }

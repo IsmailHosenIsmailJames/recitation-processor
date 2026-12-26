@@ -17,16 +17,28 @@ from backend.pipeline import (
     get_alignment_model,
     get_vad_model,
     needleman_wunsch_dp,
+    resolve_model_choice,
 )
 from backend.quran_data import get_all_surahs_data, normalize_arabic
 
 logger = logging.getLogger(__name__)
 
 
+# Phonetic spellings emitted by general Arabic ASR (e.g. Cohere Transcribe 2.0)
+# mapped onto canonical Uthmani consonantal keys for matching only.
+MUQATTAAT_KEY_ALIASES: Dict[str, str] = {
+    "يسين": "يس",
+    "طها": "طه",
+    "حميم": "حم",
+    "طسين": "طس",
+    "طسينميم": "طسم",
+}
+
+
 def quran_search_key(word: str) -> str:
     """
     Produces a normalized consonantal search key bridging Uthmani orthography
-    (dagger alifs, hamza seats) and standard Imla'i ASR output (Whisper).
+    (dagger alifs, hamza seats) and standard Imla'i ASR output (Whisper / Cohere).
     """
     if not word:
         return ""
@@ -36,7 +48,7 @@ def quran_search_key(word: str) -> str:
     w = re.sub(r"[^\u0621-\u064A]", "", w)
     if len(w) > 1:
         w = w[0] + w[1:].replace("ا", "")
-    return w
+    return MUQATTAAT_KEY_ALIASES.get(w, w)
 
 
 ISTIADHA_KEYS = [quran_search_key(w) for w in ["أعوذ", "بالله", "من", "الشيطان", "الرجيم"]]
@@ -190,10 +202,15 @@ def _transcribe_full_stream(
     whisper_model: Any,
     notify: Optional[Callable[[str, int, str], None]] = None,
 ) -> List[Dict[str, Any]]:
-    """Transcribes all speech chunks in parallel and returns deduplicated timestamped words."""
-    chunks = _extract_vad_speech_chunks(audio_np, sr)
+    """Transcribes all speech chunks (serially on single-session GPU backends) and returns deduplicated timestamped words."""
+    is_crispasr = getattr(whisper_model, "model_type", "") == "crispasr"
+    chunks = _extract_vad_speech_chunks(
+        audio_np,
+        sr,
+        max_chunk_sec=180.0 if is_crispasr else 55.0,
+    )
     total_chunks = max(1, len(chunks))
-    num_workers = get_num_workers()
+    num_workers = 1 if is_crispasr else get_num_workers()
 
     if notify:
         notify("auto_detect_transcribe", 15, f"Transcribing {total_chunks} speech region(s) across {num_workers} worker(s)...")
@@ -874,7 +891,7 @@ def _detect_segments_from_words(
 
 def detect_recitation_segments(
     normalized_wav_path: str,
-    model_choice: str = "tarteel-base",
+    model_choice: str = "cohere-2b",
     progress_callback: Optional[Callable[[Dict[str, Any]], None]] = None,
 ) -> Dict[str, Any]:
     """
@@ -889,10 +906,11 @@ def detect_recitation_segments(
     notify("auto_detect_init", 5, "Loading full 114-Surah Quran index...")
     index = get_quran_search_index()
 
-    req_model = "tarteel-large-v3" if ("large" in (model_choice or "").lower()) else "tarteel-base"
+    req_model = resolve_model_choice(model_choice)
     model_info = AVAILABLE_MODELS.get(req_model, AVAILABLE_MODELS["tarteel-base"])
     notify("auto_detect_model", 10, f"Loading {model_info['name']} on {DEVICE.upper()} ({COMPUTE_TYPE})...")
     whisper_model = get_alignment_model(req_model)
+    actual_model = getattr(whisper_model, "model_name", req_model)
 
     audio_np, sr = sf.read(normalized_wav_path, dtype="float32")
     if audio_np.ndim > 1:
@@ -923,5 +941,5 @@ def detect_recitation_segments(
         "duration_sec": round(total_dur, 3),
         "transcribed_words_count": len(spoken_words),
         "summary": summary,
-        "model_choice": req_model,
+        "model_choice": actual_model,
     }
