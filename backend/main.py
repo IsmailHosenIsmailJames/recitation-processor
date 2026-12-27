@@ -842,6 +842,38 @@ if os.path.exists(DIST_DIR):
 elif os.path.exists(FRONTEND_DIR):
     app.mount("/static", StaticFiles(directory=FRONTEND_DIR), name="static")
 
+PUBLIC_DIR = os.path.join(FRONTEND_DIR, "public")
+ROOT_STATIC_FILES = {
+    "logo.png": "image/png",
+    "favicon.png": "image/png",
+    "favicon.ico": "image/x-icon",
+    "apple-touch-icon.png": "image/png",
+}
+
+def _serve_root_asset(filename: str):
+    media_type = ROOT_STATIC_FILES[filename]
+    for base in (DIST_DIR, PUBLIC_DIR):
+        path = os.path.join(base, filename)
+        if os.path.exists(path):
+            return FileResponse(path, media_type=media_type)
+    raise HTTPException(status_code=404, detail=f"{filename} not found")
+
+@app.get("/logo.png")
+def serve_logo():
+    return _serve_root_asset("logo.png")
+
+@app.get("/favicon.png")
+def serve_favicon_png():
+    return _serve_root_asset("favicon.png")
+
+@app.get("/favicon.ico")
+def serve_favicon_ico():
+    return _serve_root_asset("favicon.ico")
+
+@app.get("/apple-touch-icon.png")
+def serve_apple_touch_icon():
+    return _serve_root_asset("apple-touch-icon.png")
+
 @app.get("/", response_class=HTMLResponse)
 def serve_index():
     index_file = os.path.join(DIST_DIR, "index.html") if os.path.exists(DIST_DIR) else os.path.join(FRONTEND_DIR, "index.html")
